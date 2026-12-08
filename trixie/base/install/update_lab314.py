@@ -17,8 +17,10 @@ import tempfile
 from urllib.parse import urlsplit
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from packaging.version import InvalidVersion, Version
-from lab314_policy import (Requirement, canonical, missing_scientific_defaults, opencv_specs,
-                           ownership, policy, requirements, solved_spyder)
+from lab314_isolation import install_isolation, isolation_files
+from lab314_policy import (Requirement, canonical, conda_spec_name, missing_scientific_defaults, native_conda_specs,
+                           opencv_specs, ownership, policy, record_ide, requirements, selected_ide,
+                           solved_spyder, spyder_requirement, protect_graphics_versions)
 
 CONDA='/opt/conda/bin/conda'
 
@@ -92,6 +94,15 @@ def conda_transaction(plan):
                  for item in actions.get(action,[])}
         for action in ('UNLINK','LINK')
     }
+
+
+def record_before(directory, prefix, env, conda, pip, frozen):
+    directory.mkdir(mode=0o700)
+    (directory/'before.json').write_text(json.dumps(dict(conda=conda,pip=pip,frozen=frozen),indent=2))
+    explicit = subprocess.check_output([CONDA,'list','--explicit','-p',str(prefix)],text=True,env=env)
+    (directory/'conda-explicit.txt').write_text(explicit)
+    freeze = subprocess.check_output([sys.executable,'-IB','-m','pip','freeze','--all'],text=True)
+    (directory/'pip-freeze.txt').write_text(freeze)
 
 
 def limit_conda_reinstalls(plan, requested):
@@ -246,11 +257,13 @@ def main():
     select.add_argument('--ide-prefix',type=Path,help='plan/create/update a separate Conda Spyder IDE, at an administrator-selected path')
     select.add_argument('--all',action='store_true',help='explicitly update the whole environment')
     select.add_argument('--initialize',action='store_true',help='installer-only: populate a new Conda prefix')
-    select.add_argument('--add-spyder',action='store_true',help='add the pinned integrated Spyder to native lab314 without replacing packages')
+    select.add_argument('--add-spyder',action='store_true',help='add stable integrated Spyder to native lab314 without replacing packages')
     select.add_argument('--add-defaults',action='store_true',help='add missing scientific manifest defaults without replacing packages')
     parser.add_argument('--apply',action='store_true')
     parser.add_argument('--record-dir',type=Path,help='new external directory for before-state and plans; required with --apply')
     parser.add_argument('--no-deps',action='store_true',help='pip only: update selected packages without dependency changes')
+    parser.add_argument('--allow-legacy-wheels',action='store_true',
+                        help='explicitly authorize a reviewed legacy wheel maintenance plan')
     parser.add_argument('--repair',action='store_true',help='reinstall named packages without recreating the environment')
     parser.add_argument('--approved-conda-plan',help='fingerprint from a reviewed OpenCV transaction')
     args=parser.parse_args();prefix=args.prefix
@@ -265,8 +278,11 @@ def main():
     if platform.python_version().split('.')[:2]!=['3','14']:raise ValueError('Python 3.14 is required')
     if args.apply and (not args.record_dir or args.record_dir.exists() or args.record_dir.is_symlink() or args.record_dir.resolve().is_relative_to(prefix)):
         raise ValueError('--apply requires a new record directory outside the target prefix')
+    isolation_files(prefix)
     defaults=missing_scientific_defaults(prefix) if args.add_defaults else []
     if args.add_defaults and not defaults:
+        if args.apply:
+            install_isolation(prefix)
         print('KEEP Scientific Python package defaults: all present.')
         return
     add_only=args.add_spyder or args.add_defaults
@@ -279,16 +295,22 @@ def main():
     native=bool({'opencv','py-opencv','spyder'} & conda.keys())
     if args.add_spyder and (not native or 'spyder' in conda or 'spyder' in pip or 'spyder' in frozen):
         raise ValueError('Adding Spyder requires native lab314 without an existing Spyder package')
-    if native and 'LAB314_SPYDER_PYTHON' in os.environ:
+    if 'spyder' in conda and 'LAB314_SPYDER_PYTHON' in os.environ:
         raise ValueError('The integrated Conda environment maintains its own Spyder kernel; use the external IDE independently.')
     specs=[] if native else requirements()
-    declared={canonical(name) for name in policy()['pip']}
+    kernel_spec = spyder_requirement() if native and 'spyder' not in conda and selected_ide(prefix) else None
+    declared={canonical(name) for name in policy()['imports']}
+    # Keep maintenance of installed legacy wheels. New data defaults use
+    # Conda even in a mixed prefix; legacy recovery retains its explicit opt-in.
+    conda_data_defaults = {'h5py', 'structlog', 'pyserial'}
     if args.add_defaults:
         targets=defaults
         print('Missing Scientific Python defaults: '+', '.join(defaults),flush=True)
     elif args.add_spyder:
-        targets=[f"spyder=={policy()['native']['spyder']}"]
+        targets=[policy()['native']['spyder']]
     elif args.initialize:
+        if not args.allow_legacy_wheels:
+            raise ValueError('Legacy wheel initialization requires --allow-legacy-wheels')
         if pip:raise ValueError('--initialize requires a new prefix without pip-owned distributions')
         targets=[str(Requirement(s)) for s in specs if canonical(Requirement(s).name) not in conda and canonical(Requirement(s).name) not in frozen]
     elif args.all:
@@ -310,10 +332,19 @@ def main():
             ctargets.append(name+match[2]);continue
         req=Requirement(text)
         if name in frozen:raise ValueError('Use the owning Conda package name for '+name)
+        if (not native and name in declared-{'opencv-python'} and name not in pip
+                and (args.add_defaults or args.all or args.repair or name in conda_data_defaults)
+                and (name in conda_data_defaults or not args.allow_legacy_wheels) and not args.initialize):
+            ctargets.append(name+match[2]);continue
         if name in pip or args.initialize or (not native and (add_only or args.all or args.repair) and name in declared):
             ptargets.append(str(req))
         else:raise ValueError('Unknown ownership: '+name)
     if ctargets and args.no_deps:raise ValueError('--no-deps is only supported for pip updates')
+    if ptargets and args.apply and not args.allow_legacy_wheels:
+        raise ValueError('Applying pip package maintenance requires --allow-legacy-wheels after reviewing its plan')
+    if args.add_defaults:
+        conda_defaults = {str(Requirement(spec).name) for spec in ctargets}
+        wheel_defaults = set(defaults) - conda_defaults
     repair_targets = {re.split(r'[<>=!]', item, maxsplit=1)[0] for item in ctargets} if args.repair else set()
     opencv_upgrade = native and args.package and any(item=='opencv' for item in ctargets)
     if opencv_upgrade:
@@ -323,12 +354,7 @@ def main():
         conda_env=dict(os.environ,CONDA_PKGS_DIRS=str(work/'conda-cache'))
         if add_only:
             conda_env['CONDA_PATH_CONFLICT']='prevent'
-        if args.apply:
-            args.record_dir.mkdir(mode=0o700)
-            (args.record_dir/'before.json').write_text(json.dumps(dict(conda=conda,pip=pip,frozen=frozen),indent=2))
-            explicit=subprocess.check_output([CONDA,'list','--explicit','-p',str(prefix)],text=True,env=conda_env)
-            (args.record_dir/'conda-explicit.txt').write_text(explicit)
-            (args.record_dir/'pip-freeze.txt').write_text(subprocess.check_output([sys.executable,'-m','pip','freeze','--all'],text=True))
+        recorded = False
         if ctargets:
             base=[CONDA,'install','-p',str(prefix),'--override-channels','-c','conda-forge','--json']
             if args.all:
@@ -340,9 +366,15 @@ def main():
             if native:
                 constraints_for_conda.append('python-gil')
                 if args.all:
-                    constraints_for_conda.extend(opencv_specs())
+                    # The policy requests variants, selecting HDF5 via ABI dependencies.
+                    roots = native_conda_specs(with_spyder='spyder' in conda)
+                    names = {conda_spec_name(spec) for spec in roots}
+                    ctargets = [spec for spec in ctargets if spec not in names] + roots
                 elif not opencv_upgrade:
                     constraints_for_conda.append('opencv=*=qt6*')
+                if kernel_spec:
+                    ctargets = [spec for spec in ctargets if spec != 'spyder-kernels']
+                    constraints_for_conda.append(kernel_spec)
             try:
                 solved = subprocess.check_output(base+['--dry-run',*ctargets,*constraints_for_conda],
                                                  text=True,stderr=subprocess.PIPE,env=conda_env)
@@ -354,9 +386,11 @@ def main():
             if args.repair:
                 limit_conda_reinstalls(plan,repair_targets)
             validate_conda_plan(plan,conda,pip)
+            if native and not opencv_upgrade:
+                protect_graphics_versions(conda_transaction(plan))
             if add_only:
                 validate_additions(plan,conda.keys() | pip.keys() | frozen.keys(),
-                                   ['spyder'] if args.add_spyder else defaults)
+                                   ['spyder'] if args.add_spyder else conda_defaults)
             if native and any(i['name']=='spyder' for i in plan.get('actions',{}).get('LINK',[])):
                 solved_spyder(plan)
             print('CONDA PLAN',json.dumps(plan),flush=True)
@@ -367,24 +401,25 @@ def main():
                 print('CONDA PLAN TOKEN '+token,flush=True)
                 if args.apply and token!=args.approved_conda_plan:
                     raise ValueError('Review this OpenCV transaction and repeat the lifecycle update.')
-            if args.apply:
+            links=plan.get('actions',{}).get('LINK',[])
+            if args.apply and links:
+                record_before(args.record_dir,prefix,conda_env,conda,pip,frozen)
+                recorded = True
                 (args.record_dir/'conda-plan.json').write_text(json.dumps(plan,indent=2))
                 # Download into a temporary cache; use the reviewed versions and
                 # --no-deps to prevent a different dependency solve at apply time.
-                links=plan.get('actions',{}).get('LINK',[])
                 exact=[str(i['name'])+'='+i['version']+'='+i['build_string'] for i in links]
-                if exact:
-                    env=conda_env
-                    apply=[CONDA,'install','-y','-p',str(prefix),'--no-deps','--override-channels','-c','conda-forge',*exact]
-                    if args.repair:apply.append('--force-reinstall')
-                    subprocess.run(apply+['--download-only'],env=env,check=True)
-                    check_conda_files(work/'conda-cache',links,prefix,pip)
-                    if add_only:
-                        exact_plan=json.loads(subprocess.check_output(apply+['--dry-run','--offline','--json'],env=env,text=True))
-                        if (exact_plan.get('success') is False or
-                                conda_transaction(exact_plan)!=conda_transaction(plan)):
-                            raise ValueError('Offline transaction differs from the reviewed add-only plan')
-                    subprocess.run(apply+['--offline'],env=env,check=True)
+                apply=[CONDA,'install','-y','-p',str(prefix),'--no-deps','--override-channels','-c','conda-forge',*exact]
+                if args.repair:apply.append('--force-reinstall')
+                subprocess.run(apply+['--download-only'],env=conda_env,check=True)
+                check_conda_files(work/'conda-cache',links,prefix,pip)
+                if add_only:
+                    exact_plan=json.loads(subprocess.check_output(apply+['--dry-run','--offline','--json'],
+                                                                  env=conda_env,text=True))
+                    if (exact_plan.get('success') is False or
+                            conda_transaction(exact_plan)!=conda_transaction(plan)):
+                        raise ValueError('Offline transaction differs from the reviewed add-only plan')
+                subprocess.run(apply+['--offline'],env=conda_env,check=True)
                 # Re-inventory after Conda: never freeze stale ownership/version data.
                 conda,pip,frozen=ownership(prefix)
         if ptargets:
@@ -395,16 +430,19 @@ def main():
                                          args.initialize or args.add_defaults,args.repair),env=env,check=True)
             plan=json.loads(report.read_text());exact=validate_pip_plan(plan,conda,frozen,specs)
             if args.add_defaults:
-                wheels=pip_additions(plan,installed,defaults)
+                wheels=pip_additions(plan,installed,wheel_defaults)
             print('PIP PLAN',exact,flush=True)
-            if args.apply:
+            if args.apply and exact:
+                if not recorded:
+                    record_before(args.record_dir,prefix,conda_env,conda,pip,frozen)
+                    recorded = True
                 (args.record_dir/'pip-plan.json').write_text(json.dumps(plan,indent=2))
                 if args.add_defaults:
                     wheel_file=work/'approved-wheels.txt'
                     wheel_file.write_text('\n'.join(wheels)+'\n')
                     subprocess.run([sys.executable,'-IB','-m','pip','install','--no-deps','--only-binary=:all:',
                                     '--no-index','--require-hashes','-r',str(wheel_file)],env=env,check=True)
-                elif exact:
+                else:
                     config=policy()
                     subprocess.run([sys.executable,'-IB','-m','pip','install','--no-deps','--only-binary=:all:',
                                     '--index-url',config['pip_index'],'--extra-index-url',config['pip_extra_index'],
@@ -418,6 +456,8 @@ def main():
                     source=Path('/usr/share/fonts/truetype/dejavu')/name
                     if not source.is_file():raise ValueError('Missing Qt font '+name)
                     target.symlink_to(source)
+        if args.apply:
+            install_isolation(prefix)
         if args.apply and not args.initialize:
             verify = [sys.executable,'-IB',str(Path(__file__).with_name('check_lab314.py')),
                       '--prefix',str(prefix),'--functional']
@@ -426,13 +466,10 @@ def main():
             if 'spyder' in conda:
                 verify.append('--require-spyder')
             subprocess.run(verify,check=True)
-        if args.apply and not args.add_defaults and 'LAB314_SPYDER_PYTHON' in os.environ:
-            data=json.dumps({'interpreter':os.environ['LAB314_SPYDER_PYTHON']})+'\n'
-            if not selection.exists() or selection.read_text()!=data:
-                with tempfile.NamedTemporaryFile(mode='w',dir=prefix,delete=False) as f:
-                    f.write(data);saved=Path(f.name)
-                saved.chmod(0o644);os.replace(saved,selection)
-        print('APPLIED; see records; no automatic rollback' if args.apply else 'PLAN ONLY: no packages changed')
+        if args.apply and not args.add_defaults and 'spyder' not in conda:
+            record_ide(prefix)
+        print('APPLIED; see records; no automatic rollback' if recorded else
+              'KEEP all packages; no package changes' if args.apply else 'PLAN ONLY: no packages changed')
 
 
 if __name__=='__main__':

@@ -43,27 +43,31 @@ def large_arm64_pages():
 def kernel_environment(root):
     env = dict(os.environ, QT_QPA_PLATFORM='offscreen', MPLBACKEND='Agg',
                IPYTHONDIR=str(root/'ipython'), JUPYTER_CONFIG_DIR=str(root/'jupyter'),
-               JUPYTER_RUNTIME_DIR=str(root/'runtime'), SPYDER_CONFDIR=str(root/'spyder'))
-    for key in ('QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QT_API'):
+               JUPYTER_RUNTIME_DIR=str(root/'runtime'), SPYDER_CONFDIR=str(root/'spyder'),
+               PYTHONNOUSERSITE='1', JUPYTER_PREFER_ENV_PATH='1')
+    for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XDG_SESSION_TYPE', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QT_API',
+                'PYTHONPATH', 'PYTHONHOME', 'PYTHONUSERBASE'):
         env.pop(key, None)
     return env
 
 
-def probe_spyder_kernel(root, env, *, timeout=45):
+def probe_spyder_kernel(root, env, *, timeout=45, jupyter_default=False):
     from jupyter_client import KernelManager
     from jupyter_client.kernelspec import KernelSpecManager
 
     # A client attached only by a connection file guesses process liveness from
     # heartbeat packets. The local manager checks the actual child process.
-    specs = root/'specs'
-    spec = specs/'lab314-spyder'
-    spec.mkdir(parents=True)
-    spec.joinpath('kernel.json').write_text(json.dumps({
-        'argv': [sys.executable, '-IB', '-X', 'faulthandler', '-m', 'spyder_kernels.console',
-                 '-f', '{connection_file}'],
-        'display_name': 'lab314 Spyder acceptance probe', 'language': 'python',
-    }))
-    manager = KernelManager(kernel_name=spec.name, ip='127.0.0.1', connection_file=str(root/'spyder-kernel.json'),
+    name = 'python3' if jupyter_default else 'lab314-spyder'
+    specs = Path(sys.prefix)/'share/jupyter/kernels' if jupyter_default else root/'specs'
+    if not jupyter_default:
+        spec = specs/name
+        spec.mkdir(parents=True)
+        spec.joinpath('kernel.json').write_text(json.dumps({
+            'argv': [sys.executable, '-IB', '-X', 'faulthandler', '-m', 'spyder_kernels.console',
+                     '-f', '{connection_file}'],
+            'display_name': 'lab314 Spyder acceptance probe', 'language': 'python',
+        }))
+    manager = KernelManager(kernel_name=name, ip='127.0.0.1', connection_file=str(root/f'{name}-kernel.json'),
                             kernel_spec_manager=KernelSpecManager(kernel_dirs=[str(specs)], ensure_native_kernel=False))
     stdout, stderr = root/'kernel.stdout', root/'kernel.stderr'
     client = None
@@ -79,17 +83,21 @@ def probe_spyder_kernel(root, env, *, timeout=45):
             client.wait_for_ready(timeout=timeout)
             phase = 'scientific imports and execution'
             reply = client.execute_interactive(
-                'import os,sys,numpy,scipy,cv2,IPython; '
+                'import os,site,sys,numpy,scipy,cv2,IPython,h5py,structlog,serial; '
+                'from pathlib import Path; '
                 f'assert sys.prefix == {sys.prefix!r}; '
                 f'assert os.sysconf("SC_PAGE_SIZE") == {os.sysconf("SC_PAGE_SIZE")}; '
                 'assert numpy.linalg.norm([3,4]) == 5; '
+                'assert site.ENABLE_USER_SITE is False; '
+                'assert all(Path(module.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()) '
+                'for module in (numpy,scipy,cv2,IPython,h5py,structlog,serial)); '
                 'assert "/usr/lib/python3/dist-packages" not in sys.path', timeout=30)
             if reply['content']['status'] != 'ok':
                 raise ValueError(reply['content'].get('evalue') or reply['content']['status'])
         except Exception as error:
             status = process_status(process.poll()) if process is not None else 'process did not start'
             raise KernelProbeError(
-                f'Spyder kernel failed during {phase} on {platform.machine()}, '
+                f'{name} kernel failed during {phase} on {platform.machine()}, '
                 f'page size {os.sysconf("SC_PAGE_SIZE")} bytes: {status}.\n'
                 f'{redact(error)}\nKernel stderr:\n{output_tail(stderr)}\nKernel stdout:\n{output_tail(stdout)}'
             ) from error

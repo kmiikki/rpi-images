@@ -46,7 +46,8 @@ preferences are separate from runtime rpi-share catalogs.
 | Conda bootstrap | `install_conda_base.sh` |
 | Python 3.14.x scientific installation/maintenance | `create_lab314_env.sh`, existing policy/updater/checker |
 | Integrated Spyder and kernel matching | Conda-forge lab314 solve and installed IDE metadata |
-| Explicit external IDE maintenance | `update_lab314.py --ide-prefix`, separate from the default |
+| lab314 Python startup and import origins | Prefix-local `pyvenv.cfg`, Conda environment variables and `lab314_isolation.py` |
+| Legacy external IDE maintenance | `update_lab314.py --ide-prefix` for existing legacy workflows |
 | System-compatible hardware bridge selected by default | `create_rpi_env.sh`, `verify_rpi_env.sh` |
 | Shell integration / explicit environment runner | `enable_lab314_autoactivate_rpi.sh`, `install_envrun.sh` |
 | Optional Wolfram | existing install/uninstall scripts; CLI and GUI status separated |
@@ -54,10 +55,9 @@ preferences are separate from runtime rpi-share catalogs.
 | Offline catalog interchange/validation/navigation | `rpi_share_catalog.py`, `rpi-share-builder.py` |
 | Scientific Imaging applications and native builds | separate application's approved `01-install.sh`–`04-remove.sh` |
 
-Scientific Python environment creation/update logic is not duplicated. lab314
-and `/opt/rpi` remain separate. IDE maintenance does not turn the scientific
-environment into an IDE environment. Existing standalone installers and update
-interfaces remain available. Existing valid environments are kept unless their
+The unified installer uses one conda-forge lab314 prefix for scientific
+libraries, OpenCV 5.1 Qt6, Spyder and its kernel. The independent `/opt/rpi`
+prefix bridges Raspberry Pi OS hardware packages. Existing valid environments are kept unless their
 established maintenance route is explicitly selected. Failed package operations
 are reported without a claim of transactional rollback. The maintenance menu
 reuses these component scripts and reads the private installation journal for

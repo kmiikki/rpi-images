@@ -82,6 +82,6 @@ optional components, maintenance and recovery.
 See [Scientific Reporting and Document Generation](trixie/base/docs/scientific-reporting.md)
 for offline PDF and HTML reports in lab314.
 
-See the [changelog](CHANGELOG.md) and
-[v1.0.0 release notes](trixie/base/docs/release-notes-v1.0.0.md)
-for changes, acceptance results and known limitations.
+The installer on `main` is v1.1.0. It keeps integrated Spyder and OpenCV 5.1 Qt6
+in lab314 and adds Python isolation and data acceptance checks.
+[Changelog](CHANGELOG.md) · [lab314 compatibility and Pi 5 acceptance](trixie/base/docs/lab314-maintenance.md)

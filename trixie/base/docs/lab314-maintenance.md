@@ -4,12 +4,58 @@
 
 **Lab314 is a continuously maintainable, modern Scientific Python environment for research, not a permanently frozen software distribution.**
 
-New unified installations resolve Python 3.14, Scientific Python, Spyder and
-its kernel in a single Conda-forge environment. The direct package list and
-current OpenCV 5.1.0 Qt6, HDF5 1.14.6 and Spyder 6.1.8 targets are in
-`config/lab314/requirements.json`. Conda selects compatible ARM64 builds
-for `h5py`, `netCDF4` and their native libraries. Spyder declares the supported
-range for `spyder-kernels`, which constrains IPython and ipykernel.
+New unified installations resolve Python 3.14, the scientific libraries,
+OpenCV 5.1 Qt6, Spyder and its kernel in one conda-forge lab314 prefix.
+Miniforge uses its libmamba-backed `mamba` when available for creation and Conda
+for the established maintenance transactions. The direct requests live in
+`config/lab314/requirements.json`. The solver selects matching ARM64 builds
+of HDF5, h5py and netCDF4. Spyder's installed metadata supplies the
+compatibility range for its IPython kernel.
+
+### Scientific Python 0.9.6 comparison
+
+The reference is [Scientific Python commit 10fbcc8, default manifest](https://github.com/kmiikki/scientific-python/blob/10fbcc8b49b4206ccc5ea578c02cf1a57e9132eb/shared/science-release.default.json).
+Lab314 already requested h5py and PySerial. v1.1.0 adds structlog and makes
+the CPU Arrow and GPL FFmpeg variants explicit. HDF5 is also requested
+directly so the native runtime can be checked with both Python bindings.
+
+| Difference | Rationale |
+| --- | --- |
+| Lab314 also requests tifffile, gmpy2, Rtree, Formulaic, NetworkX and PySimpleGUI | Retains the existing lab314 image, math, GIS, modeling, graph and GUI package defaults. |
+| Lab314 explicitly requests packaging, HDF5 and spyder-kernels | Retains the helper and kernel as direct requests and names the HDF5 runtime explicitly. The integrated Spyder metadata constrains the kernel. |
+| Science requests the CPython 3.14 ABI by build string. Lab314 requests Python 3.14 with `python-gil`. | Both select the regular CPython ABI. The ARM64 solve selected `python_abi 3.14 9_cp314`. |
+| Lab314 keeps OpenCV in the 5.1 Qt6 series. Science requests Qt6 across OpenCV 5.x starting at 5.1. | The Pi acceptance target is OpenCV 5.1. Its Qt6 HighGUI and Spyder's current PyQt5/QtWebEngine bindings coexist in lab314. |
+| Lab314 uses Miniforge, standard Conda activation and the Raspberry Pi launcher. | The existing shell, desktop and lifecycle entry points use the same named prefix. |
+
+MI48 USB, pysenxor, pysenxor-lite and Thermal Capture are portable components
+outside the default package set. The optional Raspberry Pi hardware prefix
+keeps its existing Picamera2, libcamera and system OpenCV integration.
+
+### ARM64 HDF5 compatibility
+
+The December 2026 conda-forge ARM64 solve selected OpenCV 5.1.0 Qt6 build 600,
+Qt 6.12.0, Spyder 6.1.9 with QtWebEngine 5.15.15, HDF5 1.14.6, h5py 3.16.0
+and netCDF4 1.7.5. The same complete manifest with HDF5 2.x was unsatisfiable.
+OpenCV 5.1 Qt6 build 601 solved with HDF5 2.2.0 when the Spyder request was
+omitted from the diagnostic solve. The HDF5 2.2.0 case also solved with Spyder
+when the OpenCV request was omitted. On ARM64, build 601 pulls a newer
+native dependency set that conflicts with the integrated Spyder build's Qt5
+stack, including zstd. The omitted-package cases are diagnostic only.
+
+The default keeps the complete integrated environment. HDF5 follows the
+packages' ABI requirements and carries no installer version pin. Routine
+maintenance refuses a downgrade of the graphics stack or HDF5. A targeted
+OpenCV migration still displays and requires approval for the exact transaction.
+The ARM64 environment passed the headless data, OpenCV, Spyder and Jupyter
+checks in QEMU user-mode emulation with 4 KiB pages.
+For exchanging HDF5 data, check the writer's format bounds and the recipient's
+runtime. Files written with `libver='latest'` on HDF5 2.x may need 2.x to read.
+
+Run the solver matrix from the repository root with Micromamba available:
+
+```sh
+python3 -B trixie/base/tests/check_lab314_arm64_solve.py
+```
 
 [Scientific Reporting and Document Generation](scientific-reporting.md) is
 part of the maintained manifest. ReportLab, pypdf and Jinja2 use the same
@@ -43,10 +89,44 @@ bash verify_rpi_lab314.sh
 
 For ordinary installation, use the unified installer. It keeps valid existing
 prefixes and reconciles missing manifest defaults. This operation rejects a
-plan that would replace installed packages. On a historical mixed prefix,
-missing wheel-managed defaults use the configured wheel indexes. The add-only
-operation verifies the exact wheel URLs and SHA-256 values from the pip plan.
-Use the separately reviewed update if installed dependencies must change.
+plan that would replace installed packages. Missing h5py, structlog and
+PySerial use conda-forge, including on historical mixed prefixes. Legacy
+wheel maintenance requires a reviewed plan and explicit `--allow-legacy-wheels`.
+The add-only wheel path verifies exact URLs and SHA-256 values. Use separately
+reviewed maintenance if installed dependencies must change.
+
+### Python isolation
+
+The prefix-local `pyvenv.cfg` disables the user site before Python reads
+startup `.pth` files. Conda activation and `conda run` clear inherited
+`PYTHONPATH`, `PYTHONHOME` and `PYTHONUSERBASE`, disable the user site and
+give the environment's Jupyter paths priority. Deactivation restores the
+caller's variables. The managed Spyder launcher and `envrun lab314` clear
+the same inputs in their child processes. A direct `bin/python` invocation
+honors explicitly supplied Python environment variables. Invoke it with
+`-Es` to ignore them and retain script-local imports.
+
+Installation and updates preserve conflicting administrator files for review.
+Verification reports actual resolved module paths and the mapped HDF5
+shared library. It exercises Python startup with synthetic shadow modules and
+a user-site `.pth` file, launches the integrated Spyder and default Jupyter
+kernels, and checks HDF5 default and latest format bounds, dataset append,
+gzip, shuffle, Fletcher32, structlog JSON and the PySerial software loopback.
+
+### Raspberry Pi 5 owner acceptance
+
+Status for v1.1.0: **open on Raspberry Pi 5**.
+
+1. Get the GitHub `main` checkout. In `trixie/base/install`, run
+   `bash setup-rpi.sh --version` and `sudo bash setup-rpi.sh` with the usual
+   profile. Follow any reported reboot requirement.
+2. Run `bash verify_rpi_lab314.sh --science-only --require-spyder --require-opencv-target`. Confirm
+   the imports and mapped HDF5 library come from `/opt/lab314` or the
+   lab314 prefix selected during installation.
+3. Open **Spyder (Scientific Python)** from the desktop. In its IPython
+   console run `import site, sys, cv2, h5py, structlog, serial; print(site.ENABLE_USER_SITE, sys.prefix, cv2.__file__, h5py.__file__)`.
+   Expect `False` and lab314 paths. Restart the kernel once, open formatted
+   Help and check one OpenCV HighGUI window on the desktop.
 
 ### Upgrade OpenCV 5.0.0 to 5.1.0
 
@@ -77,8 +157,9 @@ reinstalling its packages. Neither case recreates the prefix or resets user
 configuration. No OS upgrade or unattended action is part of this command.
 An incomplete or incorrectly selected prefix is rejected without replacement.
 Take the external backup described below before rerunning an existing environment.
-Small operation records are retained in a `.lab314-update.*` directory next to
-the target prefix; temporary caches are removed. If an update fails, the records
+Operations that change packages retain records in a `.lab314-update.*` directory
+next to the target prefix. Temporary caches are removed. If an update fails after
+the package transaction was prepared, the records
 remain for diagnosis. This is not an automatic transactional rollback.
 
 The same installer supports targeted maintenance, without a separate normal
@@ -169,7 +250,7 @@ Plan a pip-owned package update and then explicitly apply it:
 ```sh
 /opt/lab314/bin/python -IB update_lab314.py --package urllib3
 sudo /opt/lab314/bin/python -IB update_lab314.py --package urllib3 \
-    --apply --record-dir /absolute/new/update-records
+    --allow-legacy-wheels --apply --record-dir /absolute/new/update-records
 ```
 
 Set `--record-dir` to a new directory outside the environment whose parent exists.
@@ -235,7 +316,7 @@ release is a security fix:
 /opt/lab314/bin/python -m pip show urllib3
 /opt/lab314/bin/python -IB update_lab314.py --package "urllib3>=${FIXED_VERSION}"
 sudo /opt/lab314/bin/python -IB update_lab314.py \
-    --package "urllib3>=${FIXED_VERSION}" --apply \
+    --package "urllib3>=${FIXED_VERSION}" --allow-legacy-wheels --apply \
     --record-dir /absolute/new/security-update-records
 ```
 
@@ -245,7 +326,7 @@ Incompatibility fails clearly rather than silently relaxing Python/Spyder
 requirements. Neither the update nor subsequent normal verification requires
 rewriting the 145-distribution historical snapshot. For a lasting advisory rule,
 record the technically justified minimum requirement as a key in the maintained
-pip requirement mapping (with its import name as the value), documenting the
+direct package policy, documenting the
 advisory. This is a small policy edit, not a transitive snapshot regeneration.
 New normal installs resolve
 current compatible versions rather than forcing the old snapshot.

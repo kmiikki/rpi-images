@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.1.0 · Raspberry Pi OS Trixie · 2026-12-08
+
+- Align lab314 with the Scientific Python 0.9.6 conda-forge defaults on ARM64. Add structlog and explicitly request CPU Arrow, GPL FFmpeg and HDF5.
+- Keep Spyder in lab314 and OpenCV in the 5.1 Qt6 series. Resolve HDF5 through the compatible package builds. Ordinary maintenance retains installed builds when adding defaults.
+- Isolate Python startup in the lab314 prefix and verify actual import paths, HDF5 append and compression, PySerial loopback, structured JSON logging, Qt and scientific kernels.
+- Record ARM64 compatibility results and the remaining Raspberry Pi 5 owner checks in the lab314 maintenance guide.
+
 ## v1.0.0 · Raspberry Pi OS Trixie · 2026-11-27
 
 - Add ReportLab, pypdf and Jinja2 to all lab314 profiles, with offline PDF and HTML generation in functional verification. Existing installations can reconcile missing defaults in place.

@@ -24,13 +24,14 @@ def environment_summary(source, sanitized):
 
 def isolated_environment(source, prefix, conda=Path('/opt/conda/bin/conda')):
     env = source.copy()
-    for key in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH', 'QT_API',
+    for key in ('LD_LIBRARY_PATH', 'LD_PRELOAD', 'PYTHONHOME', 'PYTHONPATH', 'PYTHONUSERBASE', 'QT_API',
                 'QT_QPA_PLATFORM', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH',
                 'QTWEBENGINEPROCESS_PATH', 'QTWEBENGINE_RESOURCES_PATH', 'QTWEBENGINE_LOCALES_PATH',
                 'QTWEBENGINE_DISABLE_SANDBOX', 'QTWEBENGINE_CHROMIUM_FLAGS'):
         env.pop(key, None)
     env['PATH'] = os.pathsep.join((str(prefix/'bin'), env.get('PATH') or os.defpath))
     env['PYTHONNOUSERSITE'] = '1'
+    env['JUPYTER_PREFER_ENV_PATH'] = '1'
     if os.access(conda, os.X_OK):
         # Spyder's console plugin launches Conda environments via conda run.
         env['CONDA_EXE'] = str(conda)

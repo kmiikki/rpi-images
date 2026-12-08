@@ -15,6 +15,8 @@ import tempfile
 
 from diagnostics import Log, redact
 from installation_state import ABSENT, UNKNOWN, atomic_write, now, sync_directory, tree_fingerprint
+from lab314_isolation import install_isolation, isolation_files
+from lab314_policy import conda_spec_name, native_conda_specs, policy, protect_graphics_versions, solved_spyder, spyder_requirement
 import lifecycle
 import os_upgrade
 import preboot
@@ -314,7 +316,7 @@ def conda_plan(host, store, component, name, specs):
     if removed:
         # A new dependency layout can make an installed library unnecessary.
         # Keep such packages by first trying a solve with all installed roots.
-        roots=sorted(saved.keys()-{spec.partition('=')[0] for spec in specs})
+        roots=sorted(saved.keys()-{conda_spec_name(spec) for spec in specs})
         plan=conda_command(host,[*command,*roots,*specs])
         changes=transaction(plan)
         removed=changes['UNLINK'].keys()-changes['LINK'].keys()
@@ -331,35 +333,43 @@ def conda_plan(host, store, component, name, specs):
         print(f'  {operation:9} {package}: {" ".join(old) if old else "-"} -> {" ".join(new) if new else "-"}')
     if removed:
         raise ValueError(f'{name}: Conda proposes removing packages without replacement: {", ".join(sorted(removed))}.')
+    if component == 'lab314':
+        protect_graphics_versions(changes)
+    if any(item['name'] == 'spyder' for item in plan.get('actions', {}).get('LINK', [])):
+        solved_spyder(plan)
     if not changes['LINK']:
         print('  KEEP all packages; they already match the update plan.')
     return CondaChange(component,name,fingerprint,changes,plan)
 
 
 def conda_plans(host,store,selected):
-    config=json.loads((BASE/'config/lab314/requirements.json').read_text())
-    targets=config['native']
-    specs=[*config['conda'],'python-gil',f"opencv={targets['opencv']}=qt6*",f"hdf5={targets['hdf5']}"]
-    specs.extend(name.lower() for name in config['pip'] if name!='opencv-python')
+    targets=policy()['native']
     data=store.data
     result=[]
     if selected.get('lab314'):
         lab=lifecycle.location(data,'lab314')
-        if not host.native_lab314(store.path(lab)):
+        prefix=store.path(lab)
+        if not host.native_lab314(prefix):
             raise ValueError(f'{lab}: migrate the historical mixed Scientific Python environment separately.')
-        if selected.get('spyder') and not data.get('ide_prefix'):
-            if not host.exists(store.path(lab)/'bin/spyder'):
+        missing=isolation_files(prefix)
+        for path in missing:
+            print(f'  ADD {path}')
+        integrated=selected.get('spyder') and not data.get('ide_prefix')
+        specs=native_conda_specs(with_spyder=integrated)
+        if integrated:
+            if not host.exists(prefix/'bin/spyder'):
                 raise ValueError('The selected integrated Spyder is missing; repair it before Update All.')
-            specs.append(f"spyder=={targets['spyder']}")
-        elif not data.get('ide_prefix') and host.exists(store.path(lab)/'bin/spyder'):
-            version=lifecycle.environment_versions(store.path(lab)).get('spyder')
+        elif host.exists(prefix/'bin/spyder'):
+            version=lifecycle.environment_versions(prefix).get('spyder')
             if version:
                 specs.append('spyder=='+version)
+        elif data.get('ide_prefix'):
+            specs[specs.index('spyder-kernels')]=spyder_requirement(prefix)
         result.append(conda_plan(host,store,'lab314',lab,specs))
     if selected.get('spyder') and data.get('ide_prefix'):
         if not selected.get('lab314'):
             print('  Separate Spyder is selected without Scientific Python.')
-        result.append(conda_plan(host,store,'spyder-ide',data['ide_prefix'],[f"spyder=={targets['spyder']}"]))
+        result.append(conda_plan(host,store,'spyder-ide',data['ide_prefix'],[targets['spyder']]))
     if selected.get('hardware'):
         path=store.path('/opt/rpi/lib/python3.13/site-packages/aalto-system-dist-packages.pth')
         if path.is_symlink() or not path.is_file() or path.read_text()!='/usr/lib/python3/dist-packages\n':
@@ -431,9 +441,10 @@ def verify_conda_transaction(host,store,step):
 
 
 def apply_conda(host,store,step,command):
-    if not step.transaction['LINK']:
-        return
     prefix=store.path(step.name)
+    missing_isolation=step.component=='lab314' and isolation_files(prefix)
+    if not step.transaction['LINK'] and not missing_isolation:
+        return
     if prefix_fingerprint(store,step.name)!=step.source:
         raise ValueError(f'Environment changed after review: {step.name}')
     entry=store.data['paths'][step.name]
@@ -441,7 +452,10 @@ def apply_conda(host,store,step,command):
     can_refresh_removal=removal_receipt.get('kind')=='tree' and removal_receipt==entry.get('installed')
     before=records(prefix)
     with store.stage(step.component):
-        host.run([*command,'--offline','-y'])
+        if step.transaction['LINK']:
+            host.run([*command,'--offline','-y'])
+        if step.component=='lab314':
+            install_isolation(prefix)
         expected={name:(item['version'],item['build']) for name,item in before.items()}
         expected.update(step.transaction['LINK'])
         installed={name:(item['version'],item['build']) for name,item in records(prefix).items()}

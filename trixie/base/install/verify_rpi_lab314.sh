@@ -9,8 +9,9 @@ while (($#)); do
         --prefix) prefix=$2; shift 2 ;;
         --snapshot) flags+=(--snapshot); shift ;;
         --require-spyder) flags+=(--require-spyder); shift ;;
+        --require-opencv-target) flags+=(--require-opencv-target); shift ;;
         --science-only) science_only=1; shift ;;
-        *) echo "Usage: $0 [--prefix PREFIX] [--snapshot] [--require-spyder]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--prefix PREFIX] [--snapshot] [--require-spyder] [--require-opencv-target] [--science-only]" >&2; exit 2 ;;
     esac
 done
 "$prefix/bin/python" -IB "$here/check_lab314.py" --prefix "$prefix" --functional "${flags[@]}"

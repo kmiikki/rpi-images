@@ -32,6 +32,7 @@ from installation_state import Store
 
 HERE=Path(__file__).resolve().parent
 BASE=HERE.parent
+VERSION='1.1.0'
 locale_environment = locale_setup.keyboard['locale_environment']
 SHARE_NAMES = {'GENERAL': 'rpi-share.json', 'HOME': 'rpi-share.home.json', 'AALTO': 'rpi-share.aalto.json'}
 SHARE_EXAMPLE = 'rpi-share.example.json'
@@ -264,6 +265,7 @@ class Host:
 def parser():
     p=argparse.ArgumentParser(description=__doc__,
         epilog='Run --manage for maintenance, or --preboot [--plan | --dry-run] for Pi 5 preboot only.')
+    p.add_argument('--version',action='version',version=f'Raspberry Pi unified installer {VERSION}')
     p.add_argument('--wlan-country',type=str.upper,help='two-letter regulatory country (default: existing country or FI)')
     p.add_argument('--keyboard-layout',help='select an installed XKB layout code')
     p.add_argument('--profile-file',type=Path,help='local versioned installation preferences; CLI options override file settings')
@@ -564,6 +566,8 @@ def resolve(a,state,host):
     if components['spyder'] and not components['lab314'] and not existing_lab:
         raise ValueError('Spyder kernel integration requires lab314')
     if a.ide_prefix and not components['spyder']:raise ValueError('--ide-prefix requires Spyder selection')
+    if a.ide_prefix and (not existing_lab or not existing_ide):
+        raise ValueError('New unified installations use integrated Spyder. Select an existing IDE only for legacy maintenance.')
     if a.ide_prefix and any(a.ide_prefix.is_relative_to(p) or p.is_relative_to(a.ide_prefix) for p in (a.lab_prefix,Path('/opt/rpi'),Path('/opt/conda'),Path('/opt/sci'))):
         raise ValueError('Spyder IDE prefix must be separate from application/scientific prefixes')
     if any(a.lab_prefix.is_relative_to(p) or p.is_relative_to(a.lab_prefix) for p in (Path('/opt/rpi'),Path('/opt/conda'),Path('/opt/sci'))):raise ValueError('lab314 prefix overlaps a protected environment')

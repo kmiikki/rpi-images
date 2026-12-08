@@ -19,7 +19,7 @@ import update_lab314 as update
 ORIGINAL_SPYDER=policy.spyder_requirement
 KERNEL='spyder-kernels>=3.0.3,<3.1.0'
 ADDED_DEFAULTS={
-    'reportlab':'5.1.0', 'pypdf':'7.2.0',
+    'structlog':'26.1.0', 'reportlab':'5.1.0', 'pypdf':'7.2.0',
     'shap':'0.51.0', 'pywavelets':'1.9.0', 'optuna':'4.8.0', 'plotly':'6.8.0',
     'hypothesis':'6.150.0', 'polars':'1.41.0', 'xgboost':'3.2.0',
 }
@@ -33,7 +33,7 @@ def rolling_versions():
 class RollingTests(unittest.TestCase):
     def setUp(self):
         temp=tempfile.TemporaryDirectory(dir='/tmp');self.addCleanup(temp.cleanup)
-        self.root=Path(temp.name);self.prefix=self.root/'env';self.prefix.mkdir()
+        self.root=Path(temp.name);self.prefix=self.root/'env';(self.prefix/'conda-meta').mkdir(parents=True)
         self.spy=patch.object(policy,'spyder_requirement',return_value=KERNEL);self.spy_mock=self.spy.start();self.addCleanup(self.spy.stop)
 
     def test_normal_accepts_updated_distribution_snapshot_rejects(self):
@@ -88,7 +88,7 @@ class RollingTests(unittest.TestCase):
             update.check_conda_files(cache,[dict(name='alias',version='1',build_string='0')],self.prefix,{'numpy':'2.5.4'})
 
     def test_conda_file_ownership_overrides_installer_label(self):
-        meta=self.prefix/'conda-meta';meta.mkdir()
+        meta=self.prefix/'conda-meta'
         (meta/'pip.json').write_text(json.dumps(dict(name='pip',version='26.2.2',files=['site/fake.dist-info/METADATA'])))
         class Dist:
             metadata={'Name':'alias'};version='1';files=['fake.dist-info/METADATA']
@@ -110,10 +110,11 @@ class RollingTests(unittest.TestCase):
             if '--dry-run' in args:return json.dumps({'success':True,'actions':{'LINK':[] if current else [dict(name='pip' if all_packages else package,version='26.2.3' if all_packages else version,build_string='0')]}})
             return 'fixture before state\n'
         ownership=({'python':'3.14.10','pip':'26.2.2'}, {'urllib3':'2.8.0','spyder-kernels':'3.0.5','numpy':'2.5.4','scipy':'1.18.1','opencv-python':'5.0.0.93','shapely':'2.2.0'}, {'pip':'26.2.2'})
-        argv=['update','--prefix',str(self.prefix),*(['--all'] if all_packages else ['--package',package]),'--apply','--record-dir',str(records)]
+        argv=['update','--prefix',str(self.prefix),*(['--all'] if all_packages else ['--package',package]),
+              '--allow-legacy-wheels','--apply','--record-dir',str(records)]
         with patch.object(sys,'argv',argv),patch.object(sys,'prefix',str(self.prefix)),patch.object(update.platform,'python_version',return_value='3.14.10'),patch.object(update,'ownership',return_value=ownership),patch.object(update.subprocess,'run',side_effect=run),patch.object(update.subprocess,'check_output',side_effect=output),patch.object(update,'check_conda_files'),patch.object(update,'reverse_constraints',return_value=[]),contextlib.redirect_stdout(io.StringIO()):
             update.main()
-        self.assertTrue((records/'before.json').is_file())
+        self.assertEqual((records/'before.json').is_file(),not current)
         self.assertTrue(any('check_lab314.py' in ' '.join(c) for c in calls))
         return calls
 
@@ -209,11 +210,12 @@ class RollingTests(unittest.TestCase):
                 log=root/'calls';prefix=root/'prefix'
                 conda=root/'conda';conda.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "'+str(log)+'"\n'
                     'if [[ " $* " == *" --dry-run "* ]]; then echo \'{"actions":{"LINK":[{"name":"spyder","version":"6.1.8"}]}}\'; exit 0; fi\n'
-                    'mkdir -p "'+str(prefix)+'/bin"\ncp "'+str(root/'python')+'" "'+str(prefix)+'/bin/python"\n')
+                    'mkdir -p "'+str(prefix)+'/bin" "'+str(prefix)+'/conda-meta"\ncp "'+str(root/'python')+'" "'+str(prefix)+'/bin/python"\n')
                 conda.chmod(0o755)
                 (root/'python').write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "'+str(log)+'"\n');(root/'python').chmod(0o755)
                 fake=root/'bin';fake.mkdir();(fake/'uname').write_text('#!/bin/sh\necho aarch64\n');(fake/'uname').chmod(0o755)
                 shutil.copy(BASE/'install/lab314_policy.py',install)
+                shutil.copy(BASE/'install/lab314_isolation.py',install)
                 source=(BASE/'install/create_lab314_env.sh').read_text().replace('/opt/conda/bin/conda',str(conda)).replace('/opt/conda/bin/python',sys.executable)
                 (install/'create.sh').write_text(source)
                 result=subprocess.run(['bash',str(install/'create.sh'),'--prefix',str(prefix),*(['--snapshot'] if snapshot else [])],env=dict(os.environ,PATH=str(fake)+':/usr/bin:/bin'),capture_output=True,text=True)
@@ -222,7 +224,7 @@ class RollingTests(unittest.TestCase):
                 self.assertEqual('--file' in text,snapshot);self.assertEqual('--require-hashes' in text,snapshot)
                 self.assertNotIn('--initialize',text)
                 if not snapshot:
-                    for expected in ('python=3.14','opencv=5.1.0=qt6*','hdf5=1.14.6','--dry-run',
+                    for expected in ('python=3.14',policy.opencv_specs()[0],'hdf5','--dry-run',
                                      'spyder==6.1.8','--require-spyder','--require-opencv-target'):
                         self.assertIn(expected,text)
 
@@ -236,6 +238,7 @@ class RollingTests(unittest.TestCase):
         install.mkdir()
         shutil.copytree(BASE/'config', self.root/'config')
         shutil.copy(BASE/'install/lab314_policy.py', install)
+        shutil.copy(BASE/'install/lab314_isolation.py', install)
         fake = self.root/'bin'
         fake.mkdir()
         uname = fake/'uname'
@@ -247,7 +250,7 @@ if [[ " $* " == *" --dry-run "* ]]; then
     if [[ $FAILED_PHASE == solver ]]; then echo 'solver diagnostic'; exit 17; fi
     echo '{"actions":{"LINK":[{"name":"spyder","version":"6.1.8"}]}}'
 else
-    mkdir -p "$TEST_PREFIX/bin"
+    mkdir -p "$TEST_PREFIX/bin" "$TEST_PREFIX/conda-meta"
     if [[ $FAILED_PHASE == download ]]; then echo 'download diagnostic' >&2; exit 18; fi
     printf '#!/bin/bash\necho "verification diagnostic" >&2\nexit 19\n' > "$TEST_PREFIX/bin/python"
     chmod +x "$TEST_PREFIX/bin/python"
@@ -278,10 +281,10 @@ fi
             versions['spyder-kernels']='3.2.0'
             self.assertTrue(policy.version_errors(versions,'3.14.10',native=True))
         self.spy_mock.assert_not_called()
-        self.assertIn('opencv=5.1.0=qt6*',policy.native_conda_specs())
-        self.assertIn('hdf5=1.14.6',policy.native_conda_specs())
-        self.assertIn('spyder==6.1.8',policy.native_conda_specs())
-        self.assertNotIn('spyder==6.1.8',policy.native_conda_specs(with_spyder=False))
+        self.assertIn(policy.opencv_specs()[0],policy.native_conda_specs())
+        self.assertIn('hdf5',policy.native_conda_specs())
+        self.assertIn('spyder>=6.1.8,<7',policy.native_conda_specs())
+        self.assertNotIn('spyder>=6.1.8,<7',policy.native_conda_specs(with_spyder=False))
         with self.assertRaisesRegex(ValueError,'non-stable'):
             policy.solved_spyder({'actions':{'LINK':[{'name':'spyder','version':'6.2.0a1'}]}})
 
@@ -292,7 +295,7 @@ fi
         for include_spyder in (False,True):
             self.assertLessEqual(set(ADDED_DEFAULTS),set(policy.native_conda_specs(include_spyder)))
             self.assertIn('jinja2',policy.native_conda_specs(include_spyder))
-        self.assertEqual(policy.policy()['pip']['pywavelets'],'pywt')
+        self.assertEqual(policy.policy()['imports']['pywavelets'],'pywt')
 
     def test_legacy_default_reconciliation_reuses_existing_dependencies(self):
         report = {'install': [
@@ -303,7 +306,7 @@ fi
         ]}
         inventory=({'python':'3.14.10'}, {'jinja2':'3.1.6','pillow':'13.0.0'}, {})
         records=self.root/'records'
-        argv=['update','--prefix',str(self.prefix),'--add-defaults','--apply','--record-dir',str(records)]
+        argv=['update','--prefix',str(self.prefix),'--add-defaults','--allow-legacy-wheels','--apply','--record-dir',str(records)]
         def run(command, **kwargs):
             if '--report' in command:
                 Path(command[command.index('--report')+1]).write_text(json.dumps(report))
@@ -349,9 +352,32 @@ fi
               patch.object(update,'ownership') as ownership,
               patch.object(update.subprocess,'run') as run,contextlib.redirect_stdout(io.StringIO())):
             update.main()
+            first = (self.prefix/'pyvenv.cfg').stat().st_mtime_ns
+            update.main()
         ownership.assert_not_called()
         run.assert_not_called()
         self.assertFalse(records.exists())
+        self.assertEqual((self.prefix/'pyvenv.cfg').stat().st_mtime_ns,first)
+
+    def test_mixed_prefix_adds_structlog_via_conda_without_pip_fallback(self):
+        argv=['update','--prefix',str(self.prefix),'--add-defaults','--allow-legacy-wheels']
+        plan={'success':True,'actions':{'LINK':[dict(name='structlog',version='26.1.0',build_string='0')]}}
+        with (patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',argv),
+              patch.object(update.platform,'python_version',return_value='3.14.10'),
+              patch.object(update,'missing_scientific_defaults',return_value=['structlog']),
+              patch.object(update,'ownership',return_value=({'python':'3.14.10'},{'numpy':'2.5.5'},{})),
+              patch.object(update.subprocess,'check_output',return_value=json.dumps(plan)) as solver,
+              patch.object(update.subprocess,'run') as apply,contextlib.redirect_stdout(io.StringIO())):
+            update.main()
+        self.assertIn('structlog',solver.call_args.args[0])
+        self.assertIn('--freeze-installed',solver.call_args.args[0])
+        apply.assert_not_called()
+
+    def test_normal_rolling_plan_refuses_graphics_downgrade(self):
+        before={'hdf5':('2.2.0','new')}
+        after={'hdf5':('1.14.6','legacy')}
+        with self.assertRaisesRegex(ValueError,'hdf5 would downgrade'):
+            policy.protect_graphics_versions({'UNLINK':before,'LINK':after})
 
     def test_default_reconciliation_freezes_existing_builds_and_requires_requested_links(self):
         records=self.root/'record'
@@ -363,15 +389,15 @@ fi
               patch.object(update,'missing_scientific_defaults',return_value=['plotly']),
               patch.object(update,'ownership',return_value=inventory),patch.dict(os.environ,{},clear=True),
               patch.object(update,'check_conda_files'),patch.object(update.subprocess,'run') as run,
-              patch.object(update.subprocess,'check_output',side_effect=['','',json.dumps(plan),json.dumps(plan)]) as solver,
+              patch.object(update.subprocess,'check_output',side_effect=[json.dumps(plan),'','',json.dumps(plan)]) as solver,
               contextlib.redirect_stdout(io.StringIO())):
             update.main()
         commands=[entry.args[0] for entry in solver.call_args_list]
-        self.assertIn('--freeze-installed',commands[2])
-        self.assertIn('plotly',commands[2])
+        self.assertIn('--freeze-installed',commands[0])
+        self.assertIn('plotly',commands[0])
         self.assertIn('--offline',commands[3])
-        self.assertNotIn('numpy',commands[2])
-        self.assertNotIn('shap',commands[2])
+        self.assertNotIn('numpy',commands[0])
+        self.assertNotIn('shap',commands[0])
         self.assertTrue(any('--offline' in entry.args[0] for entry in run.call_args_list))
         with self.assertRaisesRegex(ValueError,'replace installed'):
             update.validate_additions({'actions':{'LINK':[{'name':'numpy'}]}},inventory[0],['plotly'])
@@ -387,8 +413,8 @@ fi
                 patch.object(update.subprocess,'check_output',return_value=solved) as solver, \
                 patch.object(update.subprocess,'run') as apply,contextlib.redirect_stdout(io.StringIO()):
             update.main()
-        for spec in ('--dry-run','--update-all','python=3.14','python-gil','opencv=5.1.0=qt6*',
-                     'hdf5=1.14.6','spyder'):
+        for spec in ('--dry-run','--update-all','python=3.14','python-gil',policy.opencv_specs()[0],
+                     'hdf5','spyder>=6.1.8,<7'):
             self.assertIn(spec,solver.call_args.args[0])
         self.spy_mock.assert_not_called()
         apply.assert_not_called()
@@ -406,7 +432,7 @@ fi
               contextlib.redirect_stdout(io.StringIO()) as output):
             update.main()
         command=solver.call_args.args[0]
-        for spec in ('opencv=5.1.0=qt6*','hdf5=1.14.6','h5py','netcdf4','spyder==6.1.8'):
+        for spec in (policy.opencv_specs()[0],'h5py','netcdf4','spyder==6.1.8'):
             self.assertIn(spec,command)
         self.assertNotIn('--freeze-installed',command)
         self.assertIn('downgrade      hdf5: 2.2.0 new -> 1.14.6 old',output.getvalue())
@@ -420,12 +446,13 @@ fi
         with (patch.object(sys,'prefix',str(self.prefix)), patch.object(sys,'argv',args),
               patch.object(update.platform,'python_version',return_value='3.14.10'),
               patch.object(update,'ownership',return_value=inventory), patch.dict(os.environ,{},clear=True),
-              patch.object(update.subprocess,'check_output',side_effect=['', '', json.dumps(plan)]),
+              patch.object(update.subprocess,'check_output',return_value=json.dumps(plan)),
               patch.object(update.subprocess,'run') as apply,
               contextlib.redirect_stdout(io.StringIO())):
             with self.assertRaisesRegex(ValueError,'Review this OpenCV transaction'):
                 update.main()
         apply.assert_not_called()
+        self.assertFalse((self.root/'record').exists())
 
 
 if __name__=='__main__':unittest.main()

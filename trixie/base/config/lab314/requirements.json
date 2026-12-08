@@ -1,9 +1,14 @@
 {
   "python": "3.14.*",
   "native": {
-    "opencv": "5.1.0",
-    "hdf5": "1.14.6",
-    "spyder": "6.1.8"
+    "opencv_version": ">=5.1,<5.2",
+    "spyder": "spyder>=6.1.8,<7",
+    "conda": [
+      "python-gil",
+      "apache-arrow-proc=*=cpu",
+      "ffmpeg[version='>=9.0,<10',build='gpl*']",
+      "hdf5"
+    ]
   },
   "conda": [
     "python=3.14",
@@ -12,7 +17,7 @@
   ],
   "pip_index": "https://pypi.org/simple",
   "pip_extra_index": "https://www.piwheels.org/simple",
-  "pip": {
+  "imports": {
     "numpy": "numpy",
     "scipy": "scipy",
     "pandas": "pandas",
@@ -32,6 +37,7 @@
     "xarray": "xarray",
     "netCDF4": "netCDF4",
     "h5py": "h5py",
+    "structlog": "structlog",
     "pyarrow": "pyarrow",
     "tifffile": "tifffile",
     "openpyxl": "openpyxl",

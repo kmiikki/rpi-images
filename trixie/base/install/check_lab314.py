@@ -17,7 +17,7 @@ parser.add_argument('--snapshot', action='store_true')
 parser.add_argument('--prefix', type=Path, required=True)
 parser.add_argument('--functional', action='store_true')
 parser.add_argument('--require-spyder', action='store_true')
-parser.add_argument('--require-opencv-target', action='store_true', help='verify the current Conda OpenCV and HDF5 versions')
+parser.add_argument('--require-opencv-target', action='store_true', help='verify the current Conda OpenCV Qt6 series')
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--kernel-only', action='store_true', help='show native dependency and kernel startup diagnostics')
 mode.add_argument('--reporting-only', action='store_true', help='run the headless PDF and HTML reporting checks')
@@ -30,6 +30,16 @@ if Path(sys.prefix).resolve() != args.prefix.resolve():
     errors.append(f'prefix {sys.prefix} != {args.prefix}')
 if errors:sys.exit('\n'.join(errors))
 sys.path.insert(0,str(Path(__file__).resolve().parent))
+from lab314_isolation import check_python_isolation, isolation_files, managed_import, probe_python_startup
+
+prefix = args.prefix.resolve()
+try:
+    check_python_isolation(prefix)
+    if not args.snapshot and (missing := isolation_files(prefix)):
+        raise ValueError(f'Missing lab314 isolation files: {", ".join(map(str, missing))}')
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+
 if args.reporting_only:
     from check_lab314_reporting import main as check_reporting
     check_reporting()
@@ -49,9 +59,11 @@ if args.kernel_only:
     print('PASS Spyder kernel startup and scientific imports')
     sys.exit(0)
 
-from lab314_policy import version_errors, policy, native_layout
+from lab314_policy import version_errors, policy, native_layout, prefix_distributions
+from lab314_data import check_serial, check_structlog, hdf5_roundtrip, hdf5_runtime
+from packaging.specifiers import SpecifierSet
 native = native_layout(args.prefix)
-versions={d.metadata['Name']:d.version for d in md.distributions()}
+versions={d.metadata['Name']:d.version for d in prefix_distributions(prefix)}
 integrated_spyder = native and 'spyder' in versions
 if native:
     for name in ('opencv-python','opencv-python-headless','spyder','spyder-kernels'):
@@ -71,25 +83,29 @@ if args.snapshot:
 else:
     try:errors.extend(version_errors(versions,platform.python_version(),native=native))
     except ValueError as exc:errors.append(str(exc))
-    for module in policy()['pip'].values():
-        try:importlib.import_module(module)
-        except Exception as exc:errors.append(module+': '+str(exc))
+    modules = [*policy()['imports'].values(), 'jupyter_client']
+    if integrated_spyder:
+        modules.extend(('spyder', 'qtpy'))
+    for name in modules:
+        try:
+            _, origins = managed_import(name, prefix)
+            print(f'IMPORT {name}: {", ".join(str(path) for path in origins)}', flush=True)
+        except Exception as exc:
+            errors.append(name+': '+str(exc))
     if not errors:
         cv=importlib.import_module('cv2')
         gui=re.search(r'GUI:\s*(\S+)',cv.getBuildInformation())
         if not gui or gui[1].upper() in ('NONE','NO') or (native and gui[1].upper() != 'QT6'):
             errors.append('OpenCV must provide a graphical Linux backend')
         if args.require_opencv_target:
-            target=policy()['native']
-            hdf5_versions={'h5py':importlib.import_module('h5py').version.hdf5_version,
-                           'netCDF4':importlib.import_module('netCDF4').__hdf5libversion__}
-            if cv.__version__!=target['opencv']:
-                errors.append(f"OpenCV version {cv.__version__}; expected {target['opencv']}")
-            for module,found in hdf5_versions.items():
-                if found!=target['hdf5']:
-                    errors.append(f"{module} uses HDF5 {found}; expected {target['hdf5']}")
-if '/usr/lib/python3/dist-packages' in sys.path:
-    errors.append('Debian dist-packages leaks into lab314')
+            series = policy()['native']['opencv_version']
+            if not SpecifierSet(series).contains(cv.__version__):
+                errors.append(f'OpenCV version {cv.__version__}; expected {series}')
+        if native:
+            try:
+                hdf5_runtime(prefix)
+            except ValueError as error:
+                errors.append(str(error))
 if not native:
     for font in ('DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'):
         path = Path(sys.prefix)/'lib/python3.14/site-packages/cv2/qt/fonts'/font
@@ -97,7 +113,7 @@ if not native:
             errors.append('missing Qt font '+str(path))
 if errors:
     sys.exit('\n'.join(errors))
-subprocess.run([sys.executable, '-B', '-m', 'pip', 'check'], check=True)
+subprocess.run([sys.executable, '-IB', '-m', 'pip', 'check'], check=True)
 print('PASS', 'exact snapshot' if args.snapshot else 'compatible requirements', 'Python, prefix, isolation')
 if not args.functional:
     sys.exit(0)
@@ -107,6 +123,8 @@ if not args.snapshot:
 # Small deterministic workloads. Temporary output follows the caller's TMPDIR.
 with tempfile.TemporaryDirectory(prefix='lab314-check-') as tmp:
     root = Path(tmp)
+    if not args.snapshot:
+        probe_python_startup(root, prefix)
     import numpy as np
     import scipy.linalg as la
     import pandas as pd
@@ -193,10 +211,10 @@ with tempfile.TemporaryDirectory(prefix='lab314-check-') as tmp:
     plt.savefig(root/'plot.png')
     plt.close()
     assert Image.open(root/'plot.png').size[0] > 0
-    with h5py.File(root/'a.h5', 'w') as h:
-        h['im'] = im
-    with h5py.File(root/'a.h5', 'r') as h:
-        assert np.array_equal(h['im'][:], im)
+    hdf5_roundtrip(root)
+    check_serial()
+    if not args.snapshot:
+        check_structlog()
     with netCDF4.Dataset(root/'direct.nc', 'w', format='NETCDF4') as nc:
         nc.createDimension('sample', 2)
         nc.createVariable('data', 'i4', ('sample',))[:] = [6, 7]
@@ -237,5 +255,8 @@ with tempfile.TemporaryDirectory(prefix='lab314-check-') as tmp:
                 print('Spyder package installation: PASS (imports)')
                 probe_spyder_kernel(root, env)
                 print('Jupyter kernel API test: PASS (NumPy, SciPy and OpenCV)')
+            if not args.snapshot:
+                probe_spyder_kernel(root, env, jupyter_default=True)
+                print('PASS default Jupyter Python 3 kernel and import origins')
         except KernelProbeError as error:
             sys.exit(str(error))

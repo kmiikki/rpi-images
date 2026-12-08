@@ -259,14 +259,18 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(s['conda'],'KEEP');self.assertIn('RECONCILE',s['lab314']);self.assertEqual(s['hardware'],'KEEP')
 
     def test_component_order(self):
-        a,p=self.resolve('--profile','AALTO','--school','CHEM','--ide-prefix','/opt/example-ide','--hardware')
+        a,p=self.resolve('--profile','AALTO','--school','CHEM','--hardware')
         names=[name for name,_ in m.stages(a,p)]
-        for x,y in [('accounts','profile'),('profile','system'),('system','conda'),('conda','spyder-ide'),('spyder-ide','lab314'),('lab314','hardware'),('hardware','wolfram'),('share','verification')]:self.assertLess(names.index(x),names.index(y))
+        for x,y in [('accounts','profile'),('profile','system'),('system','conda'),('conda','lab314'),('lab314','spyder-desktop'),('lab314','hardware'),('hardware','wolfram'),('share','verification')]:self.assertLess(names.index(x),names.index(y))
 
     def test_spyder_targeted_kernel_after_selected_ide(self):
-        h=FakeHost(existing=['/opt/conda','/opt/lab314'])
+        h=FakeHost(existing=['/opt/conda','/opt/lab314','/opt/example-ide'])
         a,p=self.resolve('--profile','GENERAL','--ide-prefix','/opt/example-ide',host=h)
         s=dict(m.stages(a,p));self.assertIn('RECONCILE',s['lab314']);self.assertIn('spyder-kernel',s)
+
+    def test_new_unified_installation_requires_integrated_spyder(self):
+        with self.assertRaisesRegex(ValueError,'integrated Spyder'):
+            self.resolve('--profile','GENERAL','--ide-prefix','/opt/example-ide')
 
     def test_lab314_python_series_and_components_remain_independent(self):
         self.assertIn("['3','14']",(BASE/'install/update_lab314.py').read_text())

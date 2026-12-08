@@ -54,7 +54,7 @@ Key design goals:
 
 `/opt/lab314` is the default clean analysis environment. Normal installation
 resolves current compatible direct requirements, keeps Python within 3.14,
-and installs GUI OpenCV with a Qt6 build from Conda-forge. Compatible maintenance
+and installs OpenCV 5.1 with a Qt6 build from Conda-forge. Compatible maintenance
 updates are accepted by normal verification. The integrated Spyder installation
 and compatible kernel use package metadata from the same environment.
 
@@ -506,12 +506,11 @@ docs/wolfram.md
 ## Requirements, optional snapshots, caches and logs
 
 Normal installation uses `config/lab314/requirements.json`, the maintained
-direct dependency specification. Conda provides Python 3.14, pip and packaging;
-pip resolves scientific binary wheels from the existing PyPI/piwheels sources.
-No transitive versions are permanently frozen. The kernel compatibility range
-is read from the selected external IDE metadata. Rerunning the normal installer updates an existing prefix to the latest
-compatible packages. A current environment completes without package changes;
-it is never recreated. Targeted updates are explicit optional selections.
+direct dependency specification. Miniforge resolves the scientific packages,
+OpenCV, integrated Spyder and its kernel from conda-forge. The unified installer
+adds missing defaults in place while preserving existing builds. Rolling and
+targeted updates are explicit operations. Python startup and import origins
+are verified inside the selected prefix.
 
 ```sh
 # From trixie/base/install: normal installation and verification

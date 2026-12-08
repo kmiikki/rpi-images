@@ -420,17 +420,18 @@ sudo bash setup-rpi.sh --profile AALTO --school CHEM --no-wolfram --no-hardware
 ```
 
 Existing valid environments are kept and verified. If the native lab314
-environment has no integrated Spyder, setup can add the pinned Spyder only when
+environment has no integrated Spyder, setup can add stable Spyder only when
 the dependency solver can preserve every installed package. Older environment
 layouts may require a separate, reviewed migration.
-The shared scientific defaults for GENERAL, HOME and AALTO include SHAP,
+The shared scientific defaults for GENERAL, HOME and AALTO include h5py,
+structlog, PySerial, SHAP,
 PyWavelets, Optuna, Plotly, Hypothesis, Polars and XGBoost. The normal
 `sudo bash setup-rpi.sh` command adds missing packages from the current list
 and verifies their imports. If Conda cannot add the packages while preserving
 the installed builds, setup reports the conflict for review.
-New lab314 environments use Conda-forge for Python 3.14, the IDE, the kernel and
-GUI OpenCV. Open **Spyder (Scientific Python)** from the desktop menu or run
-`rpi-lab314-spyder`. A standard install uses the integrated Spyder.
+New lab314 environments use conda-forge for Python 3.14, integrated Spyder,
+its kernel and OpenCV 5.1 Qt6. Open **Spyder (Scientific Python)** from the
+desktop menu or run `rpi-lab314-spyder`.
 `/opt/rpi` is a separate Python 3.13 bridge to Trixie's Picamera2 and libcamera
 packages. [Spyder and migration](spyder-lab314.md)
 

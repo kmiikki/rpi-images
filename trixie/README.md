@@ -77,8 +77,9 @@ The historical [HOME](base/install/legacy/run_rpi_home.sh) and
 ## Installation and maintenance
 
 Normal installations resolve current compatible direct requirements from
-`base/config/lab314/requirements.json`. Python stays within 3.14. The November
+`base/config/lab314/requirements.json`. Python stays within 3.14, Spyder is
+integrated, and OpenCV stays in the 5.1 Qt6 series. The November
 2026 exact locks remain optional with `--snapshot`; they are not the normal
 version policy. Updates are explicit: selected scientific libraries, the full
-scientific environment with `--all`, or an explicitly selected external IDE and its matching
-kernel. See [installation, updates and recovery](base/docs/lab314-maintenance.md).
+scientific environment with `--all`, or the existing legacy IDE recovery
+workflow. See [installation, updates and recovery](base/docs/lab314-maintenance.md).

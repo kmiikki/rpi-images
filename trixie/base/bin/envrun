@@ -87,4 +87,9 @@ if [[ ! -f "$SCRIPT" ]]; then
     exit 1
 fi
 
+if [[ $ENV_NAME == lab314 ]]; then
+    unset PYTHONHOME PYTHONPATH PYTHONUSERBASE
+    export PYTHONNOUSERSITE=1 JUPYTER_PREFER_ENV_PATH=1
+    exec "$PYTHON_BIN" -Es "$SCRIPT" "$@"
+fi
 exec "$PYTHON_BIN" "$SCRIPT" "$@"

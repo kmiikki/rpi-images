@@ -9,11 +9,11 @@ installation models differ.
 | ------------------- | --------------------------------- | ------------------------ |
 | Analysis environment| `/opt/lab314`                     | `micromamba env lab314`  |
 | Hardware environment| optional `/opt/rpi`               | not used by default      |
-| Package manager     | conda + pip                       | micromamba               |
-| Spyder location     | apt package outside env           | tools env outside lab314 |
+| Package manager     | Miniforge / conda-forge            | micromamba               |
+| Spyder location     | integrated in lab314              | tools env outside lab314 |
 | Autoactivate lab314 | yes                               | no                       |
 | Picamera2           | APT/system Python                 | not installed            |
-| OpenCV in lab314    | pip `opencv-python`               | micromamba/conda package |
+| OpenCV in lab314    | conda-forge OpenCV 5.1 Qt6         | micromamba/conda package |
 | OpenCV in rpi       | APT `python3-opencv`              | not applicable           |
 
 ---
@@ -110,21 +110,12 @@ GPIO, I2C/smbus2, or gpiod.
 
 ---
 
-## Why Raspberry Pi `lab314` Uses pip OpenCV
+## Raspberry Pi OpenCV builds
 
-On Raspberry Pi, the pip version of `opencv-python` worked better with Python
-3.14 than the available distro packages for the clean analysis environment.
-
-However, this caused the Qt font problem described in:
-
-```text
-docs/opencv-qt-font-fix.md
-```
-
-This statement applies to `/opt/lab314`.
-
-The optional `/opt/rpi` environment uses APT `python3-opencv` instead, because
-that is the preferred model for Picamera2/libcamera compatibility.
+The current `/opt/lab314` uses conda-forge OpenCV 5.1 Qt6. The November
+historical snapshot uses a wheel and retains its Qt font workaround.
+The optional `/opt/rpi` environment uses APT `python3-opencv` for
+Picamera2 and libcamera compatibility.
 
 ---
 

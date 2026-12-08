@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 · Raspberry Pi OS Trixie · 2026-12-08
+## v1.0.1 · Raspberry Pi OS Trixie · 2026-12-08
 
 - Align lab314 with the Scientific Python 0.9.6 conda-forge defaults on ARM64. Add structlog and explicitly request CPU Arrow, GPL FFmpeg and HDF5.
 - Keep Spyder in lab314 and OpenCV in the 5.1 Qt6 series. Resolve HDF5 through the compatible package builds. Ordinary maintenance retains installed builds when adding defaults.

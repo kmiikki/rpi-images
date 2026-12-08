@@ -15,7 +15,7 @@ compatibility range for its IPython kernel.
 ### Scientific Python 0.9.6 comparison
 
 The reference is [Scientific Python commit 10fbcc8, default manifest](https://github.com/kmiikki/scientific-python/blob/10fbcc8b49b4206ccc5ea578c02cf1a57e9132eb/shared/science-release.default.json).
-Lab314 already requested h5py and PySerial. v1.1.0 adds structlog and makes
+Lab314 already requested h5py and PySerial. v1.0.1 adds structlog and makes
 the CPU Arrow and GPL FFmpeg variants explicit. HDF5 is also requested
 directly so the native runtime can be checked with both Python bindings.
 
@@ -115,7 +115,7 @@ gzip, shuffle, Fletcher32, structlog JSON and the PySerial software loopback.
 
 ### Raspberry Pi 5 owner acceptance
 
-Status for v1.1.0: **open on Raspberry Pi 5**.
+Status for v1.0.1: **open on Raspberry Pi 5**.
 
 1. Get the GitHub `main` checkout. In `trixie/base/install`, run
    `bash setup-rpi.sh --version` and `sudo bash setup-rpi.sh` with the usual

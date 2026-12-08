@@ -1,5 +1,10 @@
 # Unified Trixie setup and rpi-share architecture
 
+## Installer versioning
+
+Increment PATCH by one for small maintenance changes. A MINOR or MAJOR
+increment requires separate approval.
+
 ## Provisioning boundary
 
 Raspberry Pi Imager installs the OS and creates the first account, password,

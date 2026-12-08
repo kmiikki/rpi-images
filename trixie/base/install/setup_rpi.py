@@ -32,7 +32,7 @@ from installation_state import Store
 
 HERE=Path(__file__).resolve().parent
 BASE=HERE.parent
-VERSION='1.1.0'
+VERSION='1.0.1'
 locale_environment = locale_setup.keyboard['locale_environment']
 SHARE_NAMES = {'GENERAL': 'rpi-share.json', 'HOME': 'rpi-share.home.json', 'AALTO': 'rpi-share.aalto.json'}
 SHARE_EXAMPLE = 'rpi-share.example.json'

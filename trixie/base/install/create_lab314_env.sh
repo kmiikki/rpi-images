@@ -4,17 +4,19 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 prefix=/opt/lab314
 mode=normal
 selected=()
+requested=()
 plan=0
 spyder=integrated
 while (($#)); do
     case "$1" in
         --package) selected+=(--package "$2"); shift 2 ;;
+        --requested) requested+=("$2"); shift 2 ;;
         --plan) plan=1; shift ;;
         --snapshot) mode=snapshot; shift ;;
         --prefix) prefix=$2; shift 2 ;;
         --without-spyder) spyder=none; shift ;;
         --external-spyder) spyder=external; shift ;;
-        --help) echo "Usage: $0 [--prefix ABSOLUTE_NEW_PREFIX] [--without-spyder | --external-spyder] [--snapshot] [--package REQUIREMENT ...] [--plan]"; exit 0 ;;
+        --help) echo "Usage: $0 [--prefix ABSOLUTE_NEW_PREFIX] [--without-spyder | --external-spyder] [--snapshot] [--package REQUIREMENT ...] [--plan]. Manage optional requests through setup-rpi.sh --manage."; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -31,6 +33,7 @@ check() {
     "$prefix/bin/python" -IB "$here/check_lab314.py" --prefix "$prefix" --contract "$contract" "${flags[@]}" "$@"
 }
 if [[ $mode == snapshot ]]; then
+    ((${#requested[@]} == 0)) || { echo 'Snapshot mode requires its exact historical package selection.' >&2; exit 2; }
     (cd "$here/../config/lab314" && sha256sum -c SHA256SUMS)
 fi
 if [[ -e $prefix || -L $prefix ]]; then
@@ -42,6 +45,7 @@ if [[ -e $prefix || -L $prefix ]]; then
     else
         update=("${selected[@]}")
         ((${#update[@]})) || update=(--all)
+        for name in "${requested[@]}"; do update+=(--requested "$name"); done
         if ((plan)); then
             "$prefix/bin/python" -IB "$here/update_lab314.py" --prefix "$prefix" "${update[@]}"
         else
@@ -71,7 +75,7 @@ export CONDA_PKGS_DIRS="$work/conda-pkgs" TMPDIR="$work" PIP_NO_CACHE_DIR=1 PIP_
 if [[ $mode == normal ]]; then
     echo "Scientific Python: preparing Conda requirements for $prefix" >&2
     df -Pk -- "$work" >&2
-    specs=$(/opt/conda/bin/python -IB "$here/lab314_policy.py" --conda-specs "$spyder")
+    specs=$(/opt/conda/bin/python -IB "$here/lab314_policy.py" --conda-specs "$spyder" "${requested[@]}")
     mapfile -t conda_specs <<< "$specs"
     create=(/opt/conda/bin/conda create -y --no-default-packages --override-channels -c conda-forge -p "$prefix")
     if [[ -x /opt/conda/bin/mamba ]]; then
@@ -96,6 +100,9 @@ if [[ $mode == normal ]]; then
     "${create[@]}" "${conda_specs[@]}"
     /usr/bin/python3 -IB "$here/lab314_isolation.py" "$prefix"
     echo "Scientific Python: checking installed packages, graphics backend and IPython kernel" >&2
+    if ((${#requested[@]})); then
+        "$prefix/bin/python" -IB "$here/lab314_policy.py" --check-requests "${requested[@]}"
+    fi
     check --functional --require-opencv-target "${flags[@]}"
     exit 0
 fi

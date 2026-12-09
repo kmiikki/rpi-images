@@ -1,6 +1,6 @@
 """Unit tests for Spyder's application-scoped desktop environment."""
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -27,6 +27,20 @@ class SpyderRuntimeTests(unittest.TestCase):
         self.assertEqual(runtime.select_platform({'DISPLAY':':19'},{'xcb','wayland'}),'xcb')
         with self.assertRaisesRegex(ValueError,'desktop display'):
             runtime.select_platform({}, {'xcb'})
+
+    def test_session_authorization_and_standalone_results_are_independent(self):
+        failed = SimpleNamespace(returncode=1, stderr='Authorization required')
+        with patch.object(runtime.subprocess, 'run', return_value=failed) as probe:
+            with self.assertRaisesRegex(ValueError, 'SSH session.*current authorization'):
+                runtime.check_display_session('xcb', {'DISPLAY': ':0', 'SSH_CONNECTION': 'fixture'})
+            runtime.check_display_session('wayland', {})
+            self.assertEqual(probe.call_count, 1)
+        for console, web, code in ((True, False, 1), (False, True, 1), (True, True, 0)):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(gui.report_smoke(console, console, web), code)
+            self.assertIn('console smoke test: ' + ('PASS' if console else 'FAIL'), output.getvalue())
+            self.assertIn('PENDING ACCEPTANCE', output.getvalue())
+            self.assertEqual('LIMITED standalone' in output.getvalue(), console and not web)
 
     def test_settings_are_limited_to_spyder_and_preserve_display_credentials(self):
         source={key:'foreign' for key in ('LD_LIBRARY_PATH','LD_PRELOAD','QT_PLUGIN_PATH','QT_API',

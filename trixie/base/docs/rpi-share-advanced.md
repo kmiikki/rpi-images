@@ -280,20 +280,40 @@ sshfs mount     → user
 
 ## Unmount behavior
 
-Safe unmount sequence:
+Enter and terminal Ctrl+C take a single exit path. During SSH authentication
+the foreground job can prompt for credentials. Once SSHFS has daemonized, the
+client owns the terminal again. Further interrupts during teardown cannot
+start a second cleanup. No decision depends on whether the SSHFS process
+survived a signal or its transport is still connected.
 
-```text
-1. try normal unmount
-2. if busy → user closes applications
-3. retry
+The client reads the exact mountpoint from `/proc/self/mountinfo`, including
+when a disconnected FUSE filesystem returns an I/O error. It checks the kernel
+table before preparing a directory, before unmounting and after unmounting.
+A busy mount stays intact for a retry. The normal unmount commands are
+`fusermount3 -u` for SSHFS and `sudo umount` for CIFS.
+
+Each active mount has one root-controlled `.rpi-share-mount.<share>` file in
+its gateway directory. This records the local UID, boot ID, mount ID, device,
+filesystem type, source and whether the client created the leaf. The SSHFS
+source is a random per-session name that distinguishes a replacement
+filesystem even if Linux reuses its mount ID. An already mounted
+destination is left in place. Recovery checks the record and mount identity
+before touching that destination. Empty gateway and base directories are
+pruned only when marked as managed. Existing mount directories and other
+active mappings are preserved. Files copied into an unmounted directory
+prevent its removal.
+
+To run the short local transport test on a Pi with SSHFS, sudo access and
+OpenSSH's SFTP server, run as the ordinary desktop or SSH user:
+
+```bash
+RPI_SHARE_FUSE_TEST=1 python3 -IB trixie/base/tests/test_rpi_share_disconnect.py -v
 ```
 
-Not used:
-
-```text
-umount -l
-umount -f
-```
+This uses real FUSE mounts of synthetic files and a local SFTP process.
+It covers normal and interrupted disconnects, a busy mount, a lost transport,
+reconnection, and an independent active mount. Production gateway login
+and desktop file transfers require separate acceptance.
 
 ---
 

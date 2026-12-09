@@ -27,6 +27,11 @@ class LifecycleTests(unittest.TestCase):
         self.host=FakeHost()
         self.host.log=None
         self.apt={}
+        journal = patch.multiple(lifecycle.journal_policy,
+                                 definition=lambda host: b'[Journal]\nStorage=persistent\nSystemMaxUse=200M\n',
+                                 verify=lambda host, store: 'PASS simulated journal')
+        journal.start()
+        self.addCleanup(journal.stop)
         self.service={'ssh_enabled':'disabled','ssh_active':'inactive','ntp':'yes','timesync':'active'}
         patcher=patch.multiple(lifecycle,apt_inventory=lambda host:self.apt.copy(),
                                consumers=lambda path:[],remote_session=lambda:False,
@@ -224,6 +229,83 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(call[-2:],['--package','numpy'])
         self.assertNotIn('--apply',call)
 
+    def test_untrusted_conda_blocks_spyder_without_optional_requests(self):
+        self.host.existing.update(('/opt/lab314', '/opt/lab314/bin/spyder'))
+        for preview in (True, False):
+            with (self.subTest(preview=preview),
+                  patch.object(lifecycle, 'audit_conda_runtime', side_effect=ValueError('unsafe base')) as audit,
+                  self.assertRaisesRegex(ValueError, 'unsafe base')):
+                lifecycle.software_action(self.store, self.host, 'update', 'spyder', [], preview)
+            audit.assert_called_once_with(self.store)
+        self.assertFalse(self.host.calls)
+
+    def test_optional_selection_saved_after_apply_and_not_after_solver_failure(self):
+        self.store.path('/opt/conda').mkdir(parents=True)
+        self.host.existing.add('/opt/lab314')
+        with self.record('lab314',trees=['/opt/lab314']):
+            self.environment('/opt/lab314')
+        token='1234abcd'*8
+        result=subprocess.CompletedProcess([],0,'CONDA PLAN TOKEN '+token+'\n','')
+        with patch.object(self.host,'run',return_value=result) as run, redirect_stdout(io.StringIO()):
+            args=(self.store,self.host,'update','lab314',['pytorch'])
+            self.assertEqual(lifecycle.software_action(*args,True),token)
+            self.assertNotIn('lab314_packages',self.store.data)
+            self.assertIn('--select-mode',run.call_args.args[0])
+            lifecycle.software_action(self.store,self.host,'update','lab314',['pytorch','numpy'],True)
+            mixed=run.call_args.args[0]
+            self.assertEqual([mixed[i+1] for i,v in enumerate(mixed) if v=='--requested'],['pytorch'])
+            self.assertIn('numpy',mixed)
+            run.side_effect=ValueError('solver rejected the reviewed plan')
+            with self.assertRaisesRegex(ValueError,'solver rejected'):
+                lifecycle.software_action(*args,False,token)
+            self.assertNotIn('lab314_packages',self.store.data)
+            run.side_effect=None
+            lifecycle.software_action(*args,False,token)
+            self.store.load()
+            self.assertEqual(self.store.data['lab314_packages'],['pytorch'])
+            self.assertIn('--approved-conda-plan',run.call_args.args[0])
+
+    def test_optional_removal_preserves_other_direct_requests_and_dependencies(self):
+        self.store.path('/opt/conda').mkdir(parents=True)
+        self.host.existing.add('/opt/lab314')
+        with self.record('lab314',trees=['/opt/lab314']):
+            self.environment('/opt/lab314')
+        self.store.data['lab314_packages']=['pytorch','simplejson']
+        record=dict(name='simplejson',version='3.20.2',build='py314_test')
+        metadata=self.file('/opt/lab314/conda-meta/simplejson-3.20.2-py314_test.json',json.dumps(record))
+        self.store.data['paths']['/opt/lab314']['conflict']='Independent historical drift.'
+        plan={'success':True,'actions':{'UNLINK':[record]}}
+        def fake(command,**kwargs):
+            if '-y' in command:
+                metadata.unlink()
+            return subprocess.CompletedProcess(command,0,json.dumps(plan),'')
+        with (patch.object(self.host,'native_lab314',return_value=True),
+              patch.object(self.host,'environment',return_value=True),
+              patch.object(self.host,'run',side_effect=fake) as run, redirect_stdout(io.StringIO())):
+            args=(self.store,self.host,'lab314',['simplejson'])
+            approved=lifecycle.package_removal(*args,True)
+            plan['actions']['UNLINK'].append(dict(name='dependency',version='1',build='a'))
+            with self.assertRaisesRegex(ValueError,'dependency effects'):
+                lifecycle.package_removal(*args,False,approved)
+            self.assertTrue(all('-y' not in call.args[0] for call in run.call_args_list))
+            plan['actions']['UNLINK'].pop()
+            lifecycle.package_removal(*args,False,approved)
+            self.assertEqual(self.store.data['lab314_packages'],['pytorch'])
+            self.assertIn('--offline',run.call_args.args[0])
+
+    def test_editing_direct_requests_requires_approval_and_never_uninstalls(self):
+        self.store.data['lab314_packages']=['pytorch','simplejson']
+        self.store.save()
+        args=['--manage','--action','forget','--package','simplejson']
+        with (patch.object(sys.stdin,'isatty',return_value=False),
+              patch.object(lifecycle,'require_root'),redirect_stdout(io.StringIO())):
+            lifecycle.main([*args,'--plan'],self.host,self.store)
+            lifecycle.main(args,self.host,self.store)
+            self.assertEqual(self.store.data['lab314_packages'],['pytorch','simplejson'])
+            lifecycle.main([*args,'--yes'],self.host,self.store)
+            self.assertEqual(self.store.load()['lab314_packages'],['pytorch'])
+            self.assertFalse(self.host.calls)
+
     def test_opencv_update_passes_the_reviewed_transaction_to_the_updater(self):
         self.host.existing.add('/opt/lab314')
         with self.record('lab314',trees=['/opt/lab314']):
@@ -248,7 +330,7 @@ class LifecycleTests(unittest.TestCase):
             lifecycle.software_action(self.store,self.host,'repair','spyder',[],True)
         self.assertEqual(len(self.host.calls),1)
         self.assertIn('--kernel-only',self.host.calls[0])
-        self.assertIn('Spyder IPython console: PENDING',output.getvalue())
+        self.assertIn('formatted Help: PENDING ACCEPTANCE',output.getvalue())
         self.host.calls.clear()
         with redirect_stdout(io.StringIO()):
             lifecycle.software_action(self.store,self.host,'repair','spyder',[],False)

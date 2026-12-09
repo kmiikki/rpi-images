@@ -86,3 +86,75 @@ and profile changes are a separate review in the same working tree.
 | Package output | `install/diagnostics.py`, `install/pre_profile.sh`, `install/install_rpi_base.sh`, `install/create_rpi_env.sh` |
 | Regression tests | `tests/test_installer_terminal.py`, `tests/test_os_upgrade.py`, `tests/test_rpi_keyboard.py`, `tests/test_rpi_preboot.py`, `tests/test_rpi_share_backends.py`, `tests/test_wlan.py` |
 | Guides and evidence | `docs/unified-setup.md`, `docs/rpi-share.md`, `docs/tr2-home-acceptance.md` |
+
+## 9 December 2026 laboratory follow-up
+
+The existing HOME installation on tr2 used Raspberry Pi 5, Trixie ARM64,
+stock v8 with 4096-byte pages, lab314 Python 3.14.10, Spyder 6.1.8,
+spyder-kernels 3.1.7, NumPy 2.5.5 and OpenCV 5.1.0 Qt6. The 8 December
+AALTO/CHEM laboratory system ran Spyder 6.1.9. The following observations
+are from the HOME device unless identified as earlier laboratory evidence.
+
+| Item | Result and scope |
+|---|---|
+| RPi01 SSHFS | PASS with real SSHFS/FUSE, a local OpenSSH SFTP transport and a terminal pair. Enter, Ctrl+C, repeated interrupts on a busy mount, retry, transport loss, remount, marker cleanup and preservation of a second live mapping were exercised. Fault-injected mount identity, UID, unmount and receipt errors were covered on the workstation. Production gateway, login and Nemo remain PENDING ACCEPTANCE. |
+| RPi02 prefix access | PASS. Eight synthetic ownership, group, ACL, ancestor, link and cache tests ran on the Pi. Two independent full receipts agreed on 122,506 entries before package changes. With Spyder 6.1.9, the live menu file was root:root, mode 0644, and listed once in the spyder-base record. The lab's .bak file was absent both before and after the update. |
+| RPi03 WebEngine and Spyder | Standalone default-sandbox renderer FAIL, termination code 31. Its diagnostic process returned 4. In the same real desktop session, Spyder 6.1.9 passed the isolated GUI, IPython kernel restart, Variable Explorer and Plots checks. The combined command returned 1 and reported the standalone limitation. Earlier tracing on tr3 identified a seccomp rejection of clone3. The 8 December lab separately passed formatted NumPy Help. |
+| RPi04 display access | PASS for an inaccessible display from SSH and for an authenticated desktop via the logged-in user's service manager. The earlier laboratory authorization failure cleared after reboot. Its precise session history is unknown. |
+| RPi05 package update | PASS. The managed update upgraded integrated Spyder from 6.1.8 to 6.1.9, the latest stable conda-forge release at test time. Its compatible kernel was 3.1.7. The plan also restored the missing scientific default structlog 26.1.0. Strict collision checking revealed a duplicate menu action in Conda. Using the installer's desktop launcher avoided that duplicate. A second Update found zero package changes and kept the direct PyTorch request. |
+| RPi06 CPU workload | PASS with conda-forge PyTorch and libtorch 2.15.0, CPU build 2. A non-root user ran a matrix product, a linear layer, backward propagation with analytical gradients, shared NumPy memory and OpenCV conversion/filtering. The initial CPU PyTorch solve retained OpenCV, Python, NumPy, Spyder, Abseil and protobuf. It changed only two installed builds, OpenMP mutex 4.5 from GNU to LLVM and OpenBLAS 0.3.34 from pthreads to OpenMP. |
+| RPi07 persistent journal | PASS. The vendor configuration selected volatile storage. Repair set persistent storage and a 200M cap. A repeated repair preserved the file inode, modification time and journald PID. After one controlled reboot, the marker from the previous boot and an entry from the new boot were readable directly from the disk journal. The 8 December reboot cause remains unknown. |
+| RPi08 startup warning | LIMITED. Importing AsyncSSH 2.24.0 with Cryptography 50.0.2 on tr2 did not reproduce the laboratory warning. The installed AsyncSSH crypto module refers to DSA key interfaces. Startup and kernel checks passed. |
+
+In the updated Spyder IPython console, SciPy solved a NumPy linear system,
+OpenCV converted a test image, and CPU PyTorch used the NumPy solution for
+backpropagation. The gradient matched the expected pixel values. The test
+used a temporary Spyder configuration in the logged-in desktop session.
+The installer also added pyfiglet 1.0.4 as the only change in a separate
+reviewed transaction. Its Python API ran successfully. Removal unlinked only
+pyfiglet and left PyTorch as the sole saved optional request.
+
+The original SSHFS cleanup queried the mount path after interruption. A
+broken FUSE mount can reject that query while remaining in the kernel mount
+table. The access checker treated group-write bits as ordinary-user access.
+The package updater rejected an uninstalled PyTorch request before invoking
+the solver because it only recognized existing package owners. The repaired
+paths use kernel mount identity, effective access checks and explicit
+administrator package selections respectively.
+
+The final Niobium suite discovered 502 tests. 500 passed and two were
+skipped. The synthetic inode ownership test requiring UID 0 passed on tr2.
+The native 16 KiB test was outside this 4 KiB acceptance. Workstation
+fixtures covered profile planning, solver conflicts, changed approvals, ACLs,
+SSHFS failure paths and preservation of local journal settings across repairs.
+
+After reboot, the Pi ran Python 3.14.10, NumPy 2.5.5, SciPy 1.18.1, OpenCV
+5.1.0, CPU PyTorch 2.15.0, Spyder 6.1.9 and spyder-kernels 3.1.7. Hardware
+Python 3.13.18 imported Picamera2 and libcamera. SSH and journald were active,
+I²C/SPI device nodes were present and 27 GiB remained available. The reboot
+activated the 6.18.65 stock v8 kernel already installed on 6 December, with
+4096-byte pages. The previous running version was 6.18.60.
+
+Persistent changes on tr2 were confined to the reviewed scientific packages,
+the direct PyTorch selection, installation records, and the managed journal
+drop-in and logs. The test SFTP mounts, disposable GUI profile, temporary
+package and staging directory were cleaned up. The machine was released for
+the next development task.
+
+Owner acceptance still covers AALTO/CHEM access, the signed-in user's normal
+desktop profile, formatted Help, Chromium and Wolfram. Sustained transfers,
+compute load, thermal stability and long-term journal rotation were deferred.
+
+### Changed implementation and regression coverage
+
+Paths are relative to `trixie/base/`. The project README, changelog and
+`docs/unified-architecture.md` track the release and its operation.
+
+| Items | Implementation, tests and operator guides |
+|---|---|
+| RPi01 | `bin/rpi-share`, `tests/test_rpi_share_disconnect.py`, `docs/rpi-share.md`, `docs/rpi-share-advanced.md` |
+| RPi02 | `install/environment_access.py`, `install/installation_state.py`, `install/setup_rpi.py`, `install/lifecycle.py`, `install/update_all.py`, `tests/test_environment_access.py`, `docs/lab314-maintenance.md` |
+| RPi03–04 | `install/check_spyder_gui.py`, `install/spyder_runtime.py`, `install/lifecycle.py`, `install/setup_rpi.py`, `tests/test_spyder_runtime.py`, `tests/spyder_gui_acceptance.py`, `docs/spyder-lab314.md` |
+| RPi05–06 | `install/lab314_selection.py`, `install/lab314_policy.py`, `install/update_lab314.py`, `install/check_lab314.py`, `install/create_lab314_env.sh`, `install/lifecycle.py`, `install/setup_rpi.py`, `install/update_all.py`, `tests/test_lab314_rolling.py`, `tests/test_rpi_lifecycle.py`, `tests/test_update_all.py`, `tests/spyder_gui_acceptance.py`, `docs/lab314-maintenance.md` |
+| RPi07 | `install/journal_policy.py`, `install/lifecycle.py`, `install/setup_rpi.py`, `tests/test_journal_policy.py`, `tests/fixtures/installation-plans-v1.json`, `docs/unified-setup.md` |
+| RPi08 | `docs/spyder-lab314.md` documents the visible upstream warning. |

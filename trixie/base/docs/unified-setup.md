@@ -622,6 +622,16 @@ The historical [HOME](../install/legacy/run_rpi_home.sh) and
 [AALTO](../install/legacy/run_rpi_aalto.sh) scripts are archived under
 `install/legacy/` for existing installations. [Legacy script options](../README.md#legacy--profile-specific-installation-scripts)
 
+## System journal
+
+Each profile sets up persistent system logging, with a default retention budget
+of 200 MiB. To upgrade just this setting on an existing installation, use
+`sudo bash setup-rpi.sh --manage --action repair --component journal`.
+Run `sudo bash setup-rpi.sh --manage --action verify --component journal`
+to check current-boot disk evidence. After a reboot, `sudo journalctl -b -1`
+shows entries retained from the previous boot.
+[Journal configuration and local overrides](unified-architecture.md#laboratory-maintenance)
+
 ## Installation lifecycle
 
 Open the maintenance menu from `trixie/base/install`.
@@ -704,6 +714,8 @@ using the environment and take a separate copy of important data before maintena
 ```sh
 sudo bash setup-rpi.sh --manage --action status
 sudo bash setup-rpi.sh --manage --action verify --component lab314
+sudo bash setup-rpi.sh --manage --action packages
+sudo bash setup-rpi.sh --manage --action add --package pytorch --plan
 sudo bash setup-rpi.sh --manage --action repair --component lab314 --package numpy --plan
 sudo bash setup-rpi.sh --manage --action update --component spyder --plan
 ```
@@ -714,6 +726,10 @@ existing environment. Repair preserves unowned configuration and refuses an
 automatic rebuild. Scientific Imaging still uses its own manager. Automatic
 delegation requires the recorded source and a reviewed, administrator-owned
 checkout. For another source, use the application's manual lifecycle procedure.
+
+The maintenance menu also adds, updates, removes and forgets direct scientific
+package requests. Their saved selection is reused during reconciliation and
+Update All. See [optional package management](lab314-maintenance.md#manage-direct-optional-packages).
 
 ### Component removal and reset
 

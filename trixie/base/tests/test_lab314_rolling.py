@@ -17,6 +17,7 @@ sys.path.insert(0,str(BASE/'install'))
 import lab314_policy as policy
 import update_lab314 as update
 ORIGINAL_SPYDER=policy.spyder_requirement
+CHANNEL_VERSIONS=policy.stable_spyder_versions
 KERNEL='spyder-kernels>=3.0.3,<3.1.0'
 ADDED_DEFAULTS={
     'structlog':'26.1.0', 'reportlab':'5.1.0', 'pypdf':'7.2.0',
@@ -35,6 +36,171 @@ class RollingTests(unittest.TestCase):
         temp=tempfile.TemporaryDirectory(dir='/tmp');self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.prefix=self.root/'env';(self.prefix/'conda-meta').mkdir(parents=True)
         self.spy=patch.object(policy,'spyder_requirement',return_value=KERNEL);self.spy_mock=self.spy.start();self.addCleanup(self.spy.stop)
+        releases=patch.object(policy,'stable_spyder_versions',return_value=[policy.Version('6.1.9')])
+        releases.start();self.addCleanup(releases.stop)
+
+    def test_optional_torch_solver_preserves_opencv_version_and_binds_approval(self):
+        cv=dict(name='opencv',version='5.1.0',build='qt6_test')
+        (self.prefix/'conda-meta/opencv-5.1.0-qt6_test.json').write_text(json.dumps(cv))
+        record=dict(name='pytorch',version='2.14.1',build_string='cpu_generic_py314_test',platform='linux-aarch64')
+        plan={'success':True,'actions':{'LINK':[record]}}
+        argv=['update','--prefix',str(self.prefix),'--package','pytorch','--requested','pytorch','--select-mode','update']
+        owners=({'opencv':'5.1.0','python':'3.14.10'}, {}, {})
+        with (patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',argv),
+              patch.object(update.platform,'python_version',return_value='3.14.10'),
+              patch.object(update,'ownership',return_value=owners),patch.object(update,'prefix_distributions',return_value=[]),
+              patch.object(update,'missing_scientific_defaults',return_value=[]),
+              patch.object(update.subprocess,'check_output',return_value=json.dumps(plan)) as solve,
+              patch.object(update.os,'geteuid',return_value=0),patch.object(update.subprocess,'run') as apply,
+              contextlib.redirect_stdout(io.StringIO()) as log):
+            update.main()
+            self.assertIn('CONDA PLAN TOKEN ',log.getvalue())
+            command=solve.call_args.args[0]
+            self.assertIn("pytorch[build='cpu_*']",command)
+            self.assertIn("opencv[version='==5.1.0',build='qt6*']",command)
+            self.assertNotIn('opencv=5.1.0=qt6_test',command)
+            self.assertNotIn('--freeze-installed',command)
+            argv.extend(['--apply','--record-dir',str(self.root/'operation'),'--approved-conda-plan','0'*64])
+            with self.assertRaisesRegex(ValueError,'Review this optional'):
+                update.main()
+            apply.assert_not_called()
+            self.assertFalse((self.root/'operation').exists())
+
+    def test_spyder_tries_newest_stable_first_and_reports_real_constraint(self):
+        rows={'spyder':[dict(subdir='noarch',version=v) for v in ('6.1.8','6.1.9','6.2.0rc1')]}
+        versions=CHANNEL_VERSIONS(lambda argv: rows)
+        self.assertEqual(list(map(str,versions)),['6.1.9','6.1.8'])
+        solves=[]
+        def solve(specs):
+            solves.append(specs)
+            if 'spyder==6.1.9' in specs:
+                raise ValueError('incompatible: spyder-kernels needs a different Python ABI')
+            return {'success':True,'actions':{}}
+        with patch.object(policy,'stable_spyder_versions',return_value=versions), contextlib.redirect_stdout(io.StringIO()) as log:
+            policy.prefer_stable_spyder(['python=3.14','spyder-kernels','spyder>=6.1.8,<7'],solve,None,'6.1.8')
+        self.assertEqual([s[-1] for s in solves],['spyder==6.1.9','spyder==6.1.8'])
+        self.assertIn('different Python ABI',log.getvalue())
+
+    def test_integrated_update_uses_its_managed_shortcut_through_the_offline_apply(self):
+        item=dict(name='spyder',version='6.1.9',build_string='h_test')
+        plan={'success':True,'actions':{'LINK':[item]}}
+        argv=['update','--prefix',str(self.prefix),'--package','numpy','--apply','--record-dir',str(self.root/'operation')]
+        owners=({'opencv':'5.1.0','spyder':'6.1.8','numpy':'2.5.5'}, {}, {})
+        def run(command,**kwargs):
+            if '--offline' in command:
+                (self.prefix/'conda-meta/spyder-6.1.9-h_test.json').write_text(json.dumps(dict(item,build='h_test')))
+        with (patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',argv),
+              patch.object(update.platform,'python_version',return_value='3.14.10'),
+              patch.object(update,'ownership',return_value=owners),patch.object(update,'check_conda_files'),
+              patch.object(update.subprocess,'check_output',side_effect=[json.dumps(plan),'','',json.dumps(plan)]) as solve,
+              patch.object(update.subprocess,'run',side_effect=run) as commands,contextlib.redirect_stdout(io.StringIO())):
+            update.main()
+        phases=[solve.call_args_list[0],solve.call_args_list[-1]]+[e for e in commands.call_args_list if update.CONDA in e.args[0]]
+        for event in phases:
+            self.assertIn('--no-shortcuts',event.args[0])
+            self.assertNotIn('--clobber',event.args[0])
+            self.assertEqual(event.kwargs['env']['CONDA_PATH_CONFLICT'],'prevent')
+
+    def test_optional_policy_rejects_wrong_arch_cuda_core_and_channel_arguments(self):
+        for arch,build in [('linux-64','cpu_x'),('linux-aarch64','cuda_129')]:
+            with self.assertRaisesRegex(ValueError,'CPU build'):
+                policy.check_cpu_plan({'actions':{'LINK':[dict(name='pytorch',platform=arch,build=build)]}},self.prefix)
+        with self.assertRaisesRegex(ValueError,'CUDA dependencies'):
+            policy.check_cpu_plan({'actions':{'LINK':[dict(name='cuda-version')]}},self.prefix)
+        for name in ('--dry-run','other::package','https://invalid','opencv','python','numpy'):
+            with self.assertRaises(ValueError):
+                policy.optional_names([name])
+
+    def test_compatible_dependency_upgrades_and_provider_changes_without_downgrades(self):
+        tx={'UNLINK':{'_openmp_mutex':('4.5','20_gnu')},'LINK':{
+            '_openmp_mutex':('4.5','21_llvm'),'pytorch':('2.15.0','cpu_generic_py314')}}
+        update.validate_optional_changes(tx,{'pytorch'},{})
+        tx['UNLINK']['libopenblas']=('0.3.34','pthreads_1')
+        tx['LINK']['libopenblas']=('0.3.35','openmp_1')
+        update.validate_optional_changes(tx,{'pytorch'},{})
+        tx['LINK']['libopenblas']=('0.3.33','openmp_1')
+        with self.assertRaisesRegex(ValueError,'downgrade'):
+            update.validate_optional_changes(tx,{'pytorch'},{})
+        del tx['LINK']['libopenblas']
+        with self.assertRaisesRegex(ValueError,'without replacement'):
+            update.validate_optional_changes(tx,{'pytorch'},{})
+
+    def test_optional_noop_apply_does_not_create_backup_or_record_directory(self):
+        record=self.root/'operation'
+        owners=({'opencv':'5.1.0','simplejson':'3.20.2'}, {}, {})
+        empty={'success':True,'actions':{}}
+        token=update.conda_plan_token([str(self.prefix),['simplejson'],update.conda_transaction(empty)])
+        argv=['update','--prefix',str(self.prefix),'--package','simplejson','--requested','simplejson',
+              '--select-mode','add','--apply','--approved-conda-plan',token,'--record-dir',str(record)]
+        with (patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',argv),
+              patch.object(update.platform,'python_version',return_value='3.14.10'),
+              patch.object(update,'ownership',return_value=owners),patch.object(update,'prefix_distributions',return_value=[]),
+              patch.object(update,'missing_scientific_defaults',return_value=[]),
+              patch.object(update.subprocess,'check_output',return_value=json.dumps(empty)),
+              patch.object(update.os,'geteuid',return_value=0),patch.object(update.subprocess,'run') as commands,
+              contextlib.redirect_stdout(io.StringIO())):
+            update.main()
+            self.assertFalse(record.exists())
+            self.assertFalse(any('--offline' in call.args[0] for call in commands.call_args_list))
+
+    def test_adopting_existing_torch_adds_new_release_defaults_in_same_review(self):
+        torch=dict(name='pytorch',version='2.15.0',build='cpu_generic_py314_2',subdir='linux-aarch64')
+        (self.prefix/'conda-meta/pytorch-2.15.0-cpu_generic_py314_2.json').write_text(json.dumps(torch))
+        structlog=dict(name='structlog',version='26.1.0',build_string='py_test')
+        owners=({'opencv':'5.1.0','pytorch':'2.15.0'}, {}, {})
+        argv=['update','--prefix',str(self.prefix),'--package','pytorch','--requested','pytorch','--select-mode','add']
+        with (patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',argv),
+              patch.object(update.platform,'python_version',return_value='3.14.10'),
+              patch.object(update,'ownership',return_value=owners),patch.object(update,'prefix_distributions',return_value=[]),
+              patch.object(update,'missing_scientific_defaults',return_value=['structlog']),
+              patch.object(update.subprocess,'check_output',return_value=json.dumps({'actions':{'LINK':[structlog]}})) as solve,
+              patch.object(update.subprocess,'run') as apply,contextlib.redirect_stdout(io.StringIO()) as log):
+            update.main()
+            self.assertNotIn('pytorch=2.15.0=cpu_generic_py314_2',solve.call_args.args[0])
+            self.assertIn('structlog',solve.call_args.args[0])
+            self.assertIn('install        structlog',log.getvalue())
+            solve.return_value=json.dumps({'actions':{}})
+            with self.assertRaisesRegex(ValueError,'omitted missing scientific defaults: structlog'):
+                update.main()
+            apply.assert_not_called()
+
+    def test_optional_reconciliation_restores_only_missing_direct_requests(self):
+        argv=['update','--prefix',str(self.prefix),'--add-defaults','--requested','simplejson']
+        record=dict(name='simplejson',version='3.20.2',build_string='py314_test')
+        plan={'success':True,'actions':{'LINK':[record]}}
+        owners=({'opencv':'5.1.0'}, {}, {})
+        with (patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',argv),
+              patch.object(update.platform,'python_version',return_value='3.14.10'),
+              patch.object(update,'ownership',return_value=owners),patch.object(update,'prefix_distributions',return_value=[]),
+              patch.object(update,'missing_scientific_defaults',side_effect=lambda prefix: []),
+              patch.object(update.subprocess,'check_output',return_value=json.dumps(plan)) as solve,
+              contextlib.redirect_stdout(io.StringIO())):
+            update.main()
+            self.assertIn('simplejson',solve.call_args.args[0])
+            self.assertIn('--freeze-installed',solve.call_args.args[0])
+            (self.prefix/'conda-meta/simplejson-3.20.2-py314_test.json').write_text(json.dumps(record))
+            solve.reset_mock()
+            update.main()
+            solve.assert_not_called()
+
+    def test_optional_removal_checks_conda_dependents_and_pip_aliases(self):
+        path=self.prefix/'conda-meta/other-1-a.json'
+        path.write_text(json.dumps(dict(name='other',depends=['pytorch >=2'])))
+        with self.assertRaisesRegex(ValueError,'other depends'):
+            policy.check_removal(self.prefix,{'pytorch'})
+        path.unlink()
+        (self.prefix/'conda-meta/pytorch-2-a.json').write_text(json.dumps(dict(name='pytorch',
+            files=['lib/python3.14/site-packages/torch-2.0.dist-info/METADATA'])))
+        dep=unittest.mock.Mock(metadata={'Name':'analysis'},requires=['torch>=2'])
+        with patch.object(policy,'prefix_distributions',return_value=[dep]), self.assertRaisesRegex(ValueError,'analysis declares torch'):
+            policy.check_removal(self.prefix,{'pytorch'})
+        from email.message import Message
+        meta=Message()
+        meta['Name']='windows-tool'
+        meta['Provides-Extra']='gui'
+        dep=unittest.mock.Mock(metadata=meta,requires=['torch; extra == "gui" and sys_platform == "win32"'])
+        with patch.object(policy,'prefix_distributions',return_value=[dep]):
+            policy.check_removal(self.prefix,{'pytorch'})
 
     def test_normal_accepts_updated_distribution_snapshot_rejects(self):
         versions=rolling_versions()
@@ -214,7 +380,8 @@ class RollingTests(unittest.TestCase):
                 conda.chmod(0o755)
                 (root/'python').write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "'+str(log)+'"\n');(root/'python').chmod(0o755)
                 fake=root/'bin';fake.mkdir();(fake/'uname').write_text('#!/bin/sh\necho aarch64\n');(fake/'uname').chmod(0o755)
-                shutil.copy(BASE/'install/lab314_policy.py',install)
+                for module in ('lab314_policy.py','lab314_selection.py'):
+                    shutil.copy(BASE/'install'/module,install)
                 shutil.copy(BASE/'install/lab314_isolation.py',install)
                 source=(BASE/'install/create_lab314_env.sh').read_text().replace('/opt/conda/bin/conda',str(conda)).replace('/opt/conda/bin/python',sys.executable)
                 (install/'create.sh').write_text(source)
@@ -237,7 +404,8 @@ class RollingTests(unittest.TestCase):
         install = self.root/'install'
         install.mkdir()
         shutil.copytree(BASE/'config', self.root/'config')
-        shutil.copy(BASE/'install/lab314_policy.py', install)
+        for module in ('lab314_policy.py','lab314_selection.py'):
+            shutil.copy(BASE/'install'/module,install)
         shutil.copy(BASE/'install/lab314_isolation.py', install)
         fake = self.root/'bin'
         fake.mkdir()
@@ -406,7 +574,7 @@ fi
 
     def test_native_update_keeps_python_and_graphical_opencv_in_conda(self):
         inventory=({'python':'3.14.10','opencv':'5.0.0','spyder':'6.1.8'}, {}, {})
-        solved=json.dumps({'success':True,'actions':{'LINK':[]}})
+        solved=json.dumps({'success':True,'actions':{'LINK':[dict(name='spyder',version='6.1.9',build_string='noarch')]}})
         with patch.object(sys,'prefix',str(self.prefix)),patch.object(sys,'argv',['update','--prefix',str(self.prefix),'--all']), \
                 patch.object(update.platform,'python_version',return_value='3.14.10'), \
                 patch.object(update,'ownership',return_value=inventory),patch.dict(os.environ,{},clear=True), \
@@ -414,7 +582,7 @@ fi
                 patch.object(update.subprocess,'run') as apply,contextlib.redirect_stdout(io.StringIO()):
             update.main()
         for spec in ('--dry-run','--update-all','python=3.14','python-gil',policy.opencv_specs()[0],
-                     'hdf5','spyder>=6.1.8,<7'):
+                     'hdf5','spyder==6.1.9','spyder-kernels'):
             self.assertIn(spec,solver.call_args.args[0])
         self.spy_mock.assert_not_called()
         apply.assert_not_called()
@@ -422,7 +590,7 @@ fi
     def test_opencv_upgrade_can_replace_hdf5_dependents_and_displays_the_downgrade(self):
         inventory=({'python':'3.14.10','opencv':'5.0.0','hdf5':'2.2.0','spyder':'6.1.8'}, {}, {})
         unlink=[dict(name='hdf5',version='2.2.0',build_string='new')]
-        link=[dict(name='hdf5',version='1.14.6',build_string='old')]
+        link=[dict(name='hdf5',version='1.14.6',build_string='old'),dict(name='spyder',version='6.1.9',build_string='noarch')]
         plan={'success':True,'actions':{'UNLINK':unlink,'LINK':link}}
         args=['update','--prefix',str(self.prefix),'--package','opencv']
         with (patch.object(sys,'prefix',str(self.prefix)), patch.object(sys,'argv',args),
@@ -432,7 +600,7 @@ fi
               contextlib.redirect_stdout(io.StringIO()) as output):
             update.main()
         command=solver.call_args.args[0]
-        for spec in (policy.opencv_specs()[0],'h5py','netcdf4','spyder==6.1.8'):
+        for spec in (policy.opencv_specs()[0],'h5py','netcdf4','spyder==6.1.9','spyder-kernels'):
             self.assertIn(spec,command)
         self.assertNotIn('--freeze-installed',command)
         self.assertIn('downgrade      hdf5: 2.2.0 new -> 1.14.6 old',output.getvalue())
@@ -440,7 +608,8 @@ fi
 
     def test_opencv_upgrade_refuses_a_changed_transaction_before_installing(self):
         inventory=({'python':'3.14.10','opencv':'5.0.0','spyder':'6.1.8'}, {}, {})
-        plan={'success':True,'actions':{'LINK':[dict(name='opencv',version='5.1.0',build_string='qt6_build')]}}
+        plan={'success':True,'actions':{'LINK':[dict(name='opencv',version='5.1.0',build_string='qt6_build'),
+                                              dict(name='spyder',version='6.1.9',build_string='noarch')]}}
         args=['update','--prefix',str(self.prefix),'--package','opencv','--apply','--record-dir',
               str(self.root/'record'),'--approved-conda-plan','0'*64]
         with (patch.object(sys,'prefix',str(self.prefix)), patch.object(sys,'argv',args),

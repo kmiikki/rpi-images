@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tempfile
 
-from installation_state import ABSENT, UNKNOWN, Store, now
+from installation_state import ABSENT, UNKNOWN, Store, now, tree_fingerprint
+import journal_policy
 import locale_setup
+from lab314_selection import missing_optional, optional_names, saved_packages
 import os_upgrade
 from os_upgrade import boot_id
 import wlan
@@ -32,7 +34,7 @@ LABELS = {
     'spyder-ide': 'Separate Spyder environment',
     'terminal-shortcuts': 'LXTerminal FI/SE zoom shortcuts',
     'chromium': 'Chromium browser policy',
-    'locales': 'Regional locales',
+    'locales': 'Regional locales', 'journal': 'Persistent system journal',
 }
 DEFAULT_PATHS = {
     'conda': '/opt/conda', 'lab314': '/opt/lab314', 'hardware': '/opt/rpi',
@@ -337,6 +339,43 @@ def reconcile_conda(store):
             receipt.pop('conflict',None)
 
 
+def reconcile_journal(store, host, expected=None):
+    content = journal_policy.definition(host)
+    if expected is not None and expected != content:
+        raise ValueError('Journal configuration changed. Review a new plan.')
+    name = journal_policy.DROP_IN
+    retry = store.data['components'].get('journal', {}).get('status') in ('running', 'failed')
+    with store.stage('journal', [(name, False)], repair_missing=True):
+        entry = store.data['paths'][name]
+        if entry['original'] != ABSENT:
+            # A matching snapshot on a later run does not confer ownership.
+            outcome = 'preserved'
+            store.reconciled[name] = outcome
+            print(f'PRESERVED pre-existing journal configuration: {name}')
+        elif content == b'[Journal]\n':
+            # All defaults are supplied by the administrator. Drop a superseded
+            # installer file only when its receipt still proves ownership.
+            current = store.inspect(name)
+            outcome = 'preserved'
+            if current != ABSENT and not entry.get('conflict') and current == entry.get('installed'):
+                store.restore_file(name, entry)
+                store.reconciled[name] = 'removed'
+                outcome = 'updated'
+        else:
+            outcome = reconcile_file(store, name, content, 0o644)
+        if outcome == 'updated' or retry or (
+                outcome == 'unchanged' and journal_policy.verify(host, store).startswith('FAIL')):
+            host.run(['systemctl', 'restart', 'systemd-journald.service'])
+            host.run(['journalctl', '--flush'])
+        message = journal_policy.verify(host, store)
+        if message.startswith('FAIL'):
+            raise ValueError(message)
+        print(message)
+        if message.startswith('LIMITED'):
+            store.data['components']['journal']['status'] = 'deferred'
+    return message
+
+
 def reconcile_profile(store, host, plan):
     expected=f"[Time]\nNTP={plan['ntp']}\nFallbackNTP=time.cloudflare.com pool.ntp.org\n"
     ntp=reconcile_file(store,NTP_FILE,expected.encode(),0o644)
@@ -490,8 +529,9 @@ def target_paths(stage, a, plan, state):
 def spyder_prefix_receipt(store):
     prefix='/opt/lab314'
     entry=(store.data or {}).get('paths',{}).get(prefix) if store else None
-    refresh=(entry and entry.get('tree') and not entry.get('conflict')
-             and store.inspect(prefix,True)==entry.get('installed'))
+    installed = (entry or {}).get('installed', {})
+    refresh = (installed.get('kind') == 'tree' and not entry.get('conflict')
+               and store.snapshot(prefix, True) == installed)
     yield
     if refresh:
         entry['installed']=store.snapshot(prefix,True)
@@ -510,9 +550,8 @@ def install_spyder_launcher(host,store=None):
 
 
 def spyder_pending():
-    print('Spyder GUI startup: PENDING')
-    print('Spyder IPython console: PENDING')
-    print('Spyder graphical acceptance: PENDING (check as a desktop user)')
+    print('Spyder GUI, IPython console, Plots and formatted Help: PENDING ACCEPTANCE on this desktop.')
+    print('Open Spyder from the logged-in desktop, run a calculation and plot, then use Ctrl+I.')
 
 
 def terminal_target(state, user=None):
@@ -678,6 +717,13 @@ def environment_versions(prefix):
     return found
 
 
+def audit_conda_runtime(store):
+    """Audit the base interpreter and its imports before privileged package work."""
+    if os.geteuid() == 0:
+        tree_fingerprint(store.path('/opt/conda'),boundary=store.root,permissions_only=True,
+                         ignore_package_cache=True)
+
+
 def imaging_tool_hashes(source):
     return {path.name:hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted((source/'scripts/install').iterdir())
@@ -818,9 +864,15 @@ def verify(store, host, component=None):
         'wolfram':['dpkg-query','-W','wolfram-engine'],
     }
     failed=False
+    if component=='journal' or (not component and 'journal' in data.get('components', {})):
+        message = journal_policy.verify(host, store)
+        print(message)
+        failed = not message.startswith('PASS')
+        if component=='journal':
+            return int(failed)
     if component=='locales' or (not component and data.get('locales')):
         try:
-            failed=not locale_setup.verify(host,store)
+            failed |= not locale_setup.verify(host,store)
         except (OSError,ValueError,subprocess.SubprocessError) as error:
             print('LIMITED locales:',error)
             failed=True
@@ -846,6 +898,7 @@ def verify(store, host, component=None):
         except (OSError, ValueError) as error:
             print(f'FAIL Chromium: {error}')
             failed=True
+    science_checked = False
     with inspection(host):
         for name,command in commands.items():
             if component and name!=component:
@@ -863,6 +916,13 @@ def verify(store, host, component=None):
                     failed=True
                 continue
             try:
+                if name in ('lab314', 'spyder') and not science_checked:
+                    if not host.environment(Path(paths['lab314'])):
+                        raise ValueError('Scientific Python environment unavailable')
+                    science_checked = True
+                    missing=missing_optional(store.path(paths['lab314']),saved_packages(data))
+                    if missing:
+                        raise ValueError('Missing requested Conda packages: '+', '.join(missing)+'. Rerun setup to reconcile.')
                 result=host.run(command,capture=True)
                 if result.stdout:
                     print(result.stdout.strip())
@@ -1220,6 +1280,8 @@ def apply_removal(store,host,actions,blocked):
                 shutil.rmtree(path)
                 entry['installed']=dict(ABSENT)
                 store.data['components'][entry['component']]['status']='removed'
+                if entry['component']=='lab314':
+                    store.data.pop('lab314_packages',None)
             elif kind=='file':
                 if failed_apps and name=='/etc/profile.d/sci-path.sh':
                     raise ValueError('Dependent applications could not be removed.')
@@ -1229,6 +1291,8 @@ def apply_removal(store,host,actions,blocked):
                 if entry['component']=='conda' and store.inspect('/opt/conda',True)!=ABSENT:
                     raise ValueError('Conda remains installed; preserve its links and configuration.')
                 store.restore_file(name,entry)
+                if name == journal_policy.DROP_IN:
+                    host.run(['systemctl', 'restart', 'systemd-journald.service'])
                 reboot |= name in (*FIRMWARE_PATHS,'/etc/hostname')
             elif kind=='service':
                 if name=='ntp' and NTP_FILE in failed_files:
@@ -1272,6 +1336,7 @@ def apply_removal(store,host,actions,blocked):
 
 def diagnostic_report(store,host):
     status(store,host)
+    print(journal_policy.verify(host, store))
     try:
         df=host.probe(['df','-h','--','/opt','/tmp'])
         if df.returncode==0 and df.stdout:
@@ -1386,6 +1451,15 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
         raise ValueError('Package names apply to Scientific Python, Spyder or hardware Python.')
     if any(not PACKAGE.fullmatch(package) for package in packages):
         raise ValueError('Use an installed package name without shell or version expressions.')
+    if component=='journal':
+        if verb!='repair':
+            raise ValueError('Use repair or verify for the system journal.')
+        if preview:
+            content = journal_policy.definition(host)
+            print('Review journal defaults (existing administrative settings take precedence):')
+            print(content.decode().rstrip())
+            return content
+        return reconcile_journal(store, host, approved_plan)
     if component=='locales':
         if preview:
             proposal=locale_setup.plan(host,store)
@@ -1441,6 +1515,7 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
                     store.data['components']['chromium']['status']='deferred'
         return
     if component in ('lab314','spyder'):
+        requested = saved_packages(data)
         name=location(data,'lab314')
         prefix=store.path(name)
         selected=packages or (['spyder','spyder-kernels'] if component=='spyder' else [])
@@ -1450,8 +1525,10 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
             if preview:
                 print(f'Install missing Scientific Python with integrated Spyder at {name}.')
             else:
+                audit_conda_runtime(store)
                 with store.stage('lab314',[(name,True)]):
-                    host.run(['bash',HERE/'create_lab314_env.sh','--prefix',prefix])
+                    host.run(['bash',HERE/'create_lab314_env.sh','--prefix',prefix,
+                              *[arg for p in requested for arg in ('--requested',p)]])
                     store.data['components']['lab314']['versions']=environment_versions(prefix)
             return
         if verb=='repair' and component=='spyder' and not packages and host.exists(Path(name)/'bin/spyder'):
@@ -1469,34 +1546,60 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
                     install_spyder_launcher(host,store)
             spyder_pending()
             return
+        if verb=='repair' and component=='lab314' and not selected and requested:
+            packages=selected=missing_optional(prefix,requested)
+            if not selected:
+                print('All requested optional packages are installed. Select a package by name for repair.')
+                return
         if verb=='repair' and not selected:
             raise ValueError('Select a damaged package with --package NAME, or choose Spyder to repair its IDE and kernel.')
+        print('Checking shared Conda runtime permissions ...', flush=True)
+        audit_conda_runtime(store)
         command=[prefix/'bin/python','-IB',HERE/'update_lab314.py','--prefix',prefix]
         command+= [arg for p in selected for arg in ('--package',p)] if selected else ['--all']
+        optional = (component == 'lab314' and
+                    (verb == 'add' or bool(set(packages) & (set(requested) | {'pytorch'}))))
+        if optional:
+            added=packages if verb=='add' else [p for p in packages if p=='pytorch']
+            requested = optional_names([*requested,*added])
+            command += ['--select-mode',verb]
+            print('Direct optional requests:', ', '.join(requested), flush=True)
+        command.extend(arg for p in requested for arg in ('--requested',p))
         if verb=='repair':
             command.append('--repair')
         opencv_upgrade = component=='lab314' and 'opencv' in packages
+        review_integrated=(verb=='update' and host.native_lab314(Path(name)) and host.exists(Path(name)/'bin/spyder'))
+        review_transaction=opencv_upgrade or optional or review_integrated
         if opencv_upgrade and not host.native_lab314(Path(name)):
             raise ValueError('The OpenCV upgrade requires the current Conda Scientific Python environment.')
         print('Current Conda versions:',environment_versions(prefix))
         if preview:
-            if not opencv_upgrade:
+            if not review_transaction:
                 host.run(command)
                 return None
-            result=host.run(command,capture=True)
+            print('Checking the dependency plan ...', flush=True)
+            try:
+                result=host.run(command,capture=True)
+            except subprocess.CalledProcessError as error:
+                raise ValueError((error.stderr or error.stdout or str(error)).strip()) from error
             print(result.stdout,end='',flush=True)
             match=re.search(r'^CONDA PLAN TOKEN ([0-9a-f]{64})$',result.stdout,re.MULTILINE)
             if not match:
-                raise ValueError('The OpenCV plan could not be verified.')
+                raise ValueError('The Conda transaction could not be verified.')
             return match[1]
         else:
-            record=Path(tempfile.mkdtemp(prefix='maintenance-',dir=store.directory))/'operation'
-            if opencv_upgrade:
+            from uuid import uuid4
+            record=store.directory / f'maintenance-{uuid4().hex}'
+            if review_transaction:
                 if not approved_plan:
                     raise ValueError('A reviewed Conda transaction is required.')
                 command+=['--approved-conda-plan',approved_plan]
+            if (optional or review_integrated) and (active := consumers(prefix)):
+                raise ValueError('Close processes using Scientific Python before changing packages: ' + ', '.join(active))
             with store.stage('lab314',[(name,True)]):
                 host.run([*command,'--apply','--record-dir',record])
+                if optional:
+                    store.data['lab314_packages'] = requested
                 store.data['components']['lab314']['versions']=environment_versions(prefix)
     elif component=='hardware':
         hardware_action(store,host,verb,packages,preview)
@@ -1629,20 +1732,41 @@ def hardware_action(store,host,verb,packages,preview):
         store.data['apt_current']=apt_inventory(host)
 
 
-def package_removal(store,host,component,packages,preview):
+def package_removal(store,host,component,packages,preview,approved=None):
     data=store.data or {}
     name=location(data,'lab314')
     prefix=store.path(name)
     entry=data.get('paths',{}).get(name)
     if not entry:
         raise ValueError(UNKNOWN)
-    managed_tree(store,name,entry)
     selected=['spyder'] if component=='spyder' else packages
     if not selected or component not in ('spyder','lab314') or any(not PACKAGE.fullmatch(p) for p in selected):
         raise ValueError('Select an installed Conda-owned scientific package.')
     if set(selected)&{'python','python-gil','pip','conda','packaging'}:
         raise ValueError('The scientific Python runtime and package manager cannot be removed selectively.')
-    command=[store.path('/opt/conda')/'bin/conda','remove','-p',prefix,*selected,'--json']
+    if component=='lab314':
+        selected=optional_names(selected)
+        if not (set(selected) & set(saved_packages(data))) and not any(
+                any((prefix/'conda-meta').glob(f'{p}-[0-9]*.json')) for p in selected):
+            if approved is not None or not host.environment(prefix):
+                raise ValueError('The scientific environment or removal plan changed. Review it again.')
+            print('KEEP: no selected Conda package is installed or requested.')
+            return
+    audit_conda_runtime(store)
+    direct_removal=component=='lab314' and set(selected) <= set(saved_packages(data))
+    if direct_removal:
+        store.trusted_parents(name)
+        if not host.environment(prefix) or not host.native_lab314(prefix) or not entry.get('tree'):
+            raise ValueError('Optional removal requires the recorded native Scientific Python prefix.')
+        if active:=consumers(prefix):
+            raise ValueError('Close processes using Scientific Python: '+', '.join(active))
+    else:
+        managed_tree(store,name,entry)
+    if component=='lab314':
+        host.run([prefix/'bin/python','-IB',HERE/'lab314_policy.py','--check-removal',*selected])
+    command=[store.path('/opt/conda')/'bin/conda','remove','-p',prefix,'--override-channels','-c','conda-forge',*selected,'--json']
+    if not preview:
+        command.append('--offline')
     result=json.loads(host.run([*command,'--dry-run'],capture=True).stdout)
     actions=result.get('actions',{})
     unlinked={item['name'] for item in actions.get('UNLINK',[])}
@@ -1650,10 +1774,28 @@ def package_removal(store,host,component,packages,preview):
         raise ValueError('Removal has additional dependency effects, or the package is missing. No packages removed.')
     for item in actions['UNLINK']:
         print(f"Remove {item['name']} {item['version']} from {name}.")
+    identity=sorted((item['name'],item['version'],item.get('build_string') or item['build']) for item in actions['UNLINK'])
     if preview:
-        return
+        return (name,identity,saved_packages(data))
+    if approved!=(name,identity,saved_packages(data)):
+        raise ValueError('The package removal plan changed. Review it again.')
+    if direct_removal:
+        # A stale whole-prefix removal receipt does not establish drift in
+        # this package. Verify the selected package's own installed payload.
+        from update_all import check_unlink_paths, package_file
+        for package,version,build in identity:
+            path=package_file(prefix,f'conda-meta/{package}-{version}-{build}.json')
+            record=json.loads(path.read_text())
+            if (record.get('name'),record.get('version'),record.get('build'))!=(package,version,build):
+                raise ValueError(f'Invalid Conda removal receipt for {package}')
+            check_unlink_paths(prefix,record)
     with store.stage('lab314',[(name,True)]):
         host.run([*command,'-y'])
+        for p in selected:
+            if any((prefix/'conda-meta').glob(f'{p}-[0-9]*.json')):
+                raise ValueError(f'Conda still reports the selected package after removal: {p}')
+        if component=='lab314' and set(selected) & set(saved_packages(data)):
+            data['lab314_packages']=sorted(set(saved_packages(data))-set(selected))
         store.data['components']['lab314']['versions']=environment_versions(prefix)
     if component=='spyder':
         for _,launcher,_ in SPYDER_LAUNCHER:
@@ -1697,11 +1839,12 @@ def confirm(args, destructive=None):
 
 
 def menu():
-    steps=('status','verify','diagnose','repair','update-all','update','remove','reset','quarantine','os-upgrade','exit')
+    steps=('status','verify','diagnose','repair','update-all','update','remove','reset','quarantine','os-upgrade','packages','exit')
     print('\nRaspberry Pi Scientific Environment · Maintenance')
     for i,label in enumerate(('Show installation status','Verify installed components','Diagnose a partial installation',
         'Repair a component','Update All installed components','Update a component','Remove a component','Reset installer-managed changes',
-        'Preserve an incomplete Scientific Python directory for recovery','Review a full Raspberry Pi OS upgrade','Exit'),1):
+        'Preserve an incomplete Scientific Python directory for recovery','Review a full Raspberry Pi OS upgrade',
+        'Manage optional Scientific Python packages','Exit'),1):
         print(f'  {i}. {label}')
     while True:
         answer=input(f'Selection [{len(steps)}]: ').strip() or str(len(steps))
@@ -1731,7 +1874,7 @@ def select_component(action):
 def main(argv,host,store=None):
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument('--manage', action='store_true', required=True)
-    parser.add_argument('--action', choices=('status','verify','diagnose','repair','update','remove','reset','quarantine','os-upgrade'))
+    parser.add_argument('--action', choices=('status','verify','diagnose','repair','update','remove','reset','quarantine','os-upgrade','packages','add','forget'))
     parser.add_argument('--component', choices=(*LABELS,'wlan'))
     parser.add_argument('--wlan-country',type=str.upper,help='two-letter country for WLAN repair')
     parser.add_argument('--all', action='store_true', help='update the complete saved installation')
@@ -1740,24 +1883,49 @@ def main(argv,host,store=None):
     parser.add_argument('--yes', action='store_true', help='approve a planned repair/update')
     parser.add_argument('--accept-wolfram-license',action='store_true',
                         help='confirm that you reviewed and are authorized to accept the Wolfram terms')
-    parser.add_argument('--expect-plan', metavar='ID', help='require the previously reviewed Update All plan ID')
+    parser.add_argument('--expect-plan', metavar='ID', help='require the previously reviewed Update All or optional package plan ID')
     parser.add_argument('--confirm', choices=('REMOVE','RESET','QUARANTINE'), help='explicit noninteractive approval for a destructive action')
     args=parser.parse_args(argv)
     action=args.action or (menu() if sys.stdin.isatty() else 'status')
+    store=store or Store()
+    store.load()
+    if action=='packages' and not args.action:
+        print('Requested optional packages:', ', '.join(saved_packages(store.data)) or '(none)')
+        print('1. List installed and requested packages\n2. Add\n3. Update\n4. Remove\n'
+              '5. Forget a direct request and keep its installed files\n0. Return')
+        while True:
+            answer=input('Package action [0]: ').strip() or '0'
+            if answer in ('0','1','2','3','4','5'):
+                break
+        if answer == '0':
+            return 0
+        action=('packages','add','update','remove','forget')[int(answer)-1]
+        args.component='lab314'
+        if action!='packages':
+            args.package=input('Conda package name(s), separated by spaces: ').split()
+            if not args.package:
+                return 0
+    if action in ('packages','add','forget'):
+        if args.component not in (None,'lab314'):
+            parser.error('Optional packages belong to --component lab314')
+        args.component='lab314'
+        if action!='packages' and not args.package:
+            parser.error('Select at least one --package NAME')
     if args.all:
         if args.action!='update':
             parser.error('--all requires --action update')
         action='update-all'
     if action=='update-all' and (args.component or args.package or args.confirm):
         parser.error('Update All cannot be combined with a component, package or removal confirmation')
-    if args.expect_plan and (action!='update-all' or not re.fullmatch(r'[0-9a-f]{64}',args.expect_plan)):
-        parser.error('--expect-plan requires an Update All plan ID')
+    if args.expect_plan and (action not in ('update-all','add','update','repair')
+                             or not re.fullmatch(r'[0-9a-f]{64}',args.expect_plan)):
+        parser.error('--expect-plan requires a reviewed update or optional package plan ID')
     if action=='update-all' and args.yes and not args.plan and not args.expect_plan:
         parser.error('Noninteractive Update All approval requires --expect-plan ID')
     if action=='exit':
         return 0
-    if args.package and action not in ('repair','update','remove'):
-        parser.error('--package requires repair, update or remove')
+    if args.package and action not in ('repair','update','remove','add','forget'):
+        parser.error('--package requires add, repair, update, remove or forget')
     component=args.component
     if not component and action in ('repair','update','remove'):
         if not sys.stdin.isatty():
@@ -1776,10 +1944,20 @@ def main(argv,host,store=None):
         prompt='Damaged package name (Enter to check the environment): '
         if package:=input(prompt).strip():
             args.package=[package]
-        elif component=='lab314' and host.exists('/opt/lab314'):
-            action='diagnose'
-    store=store or Store()
-    store.load()
+        elif component=='lab314':
+            prefix=store.path(location(store.data or {},'lab314'))
+            if host.exists(prefix) and not missing_optional(prefix,saved_packages(store.data)):
+                action='diagnose'
+    if action=='packages':
+        prefix=store.path(location(store.data or {},'lab314'))
+        if not host.environment(prefix):
+            raise ValueError('Scientific Python is missing. Run normal installation first.')
+        selected=saved_packages(store.data)
+        print('Requested optional packages:', ', '.join(selected) or '(none)', flush=True)
+        with inspection(host):
+            host.run([prefix/'bin/python','-IB',HERE/'update_lab314.py','--prefix',prefix,'--list-packages',
+                      *[arg for p in selected for arg in ('--requested',p)]])
+        return 0
     if action=='status':
         return status(store,host) or 0
     if action=='verify':
@@ -1813,6 +1991,18 @@ def main(argv,host,store=None):
         with store.locked():
             store.start(host.snapshot(),apt_inventory(host))
             return quarantine(store,host,proposal)
+    if action=='forget':
+        before=saved_packages(store.data)
+        after=sorted(set(before)-set(optional_names(args.package)))
+        print('Requested optional packages after this edit:', ', '.join(after) or '(none)')
+        if args.plan or after == before or not confirm(args):
+            return 0
+        with store.locked():
+            if saved_packages(store.data)!=before:
+                raise ValueError('Scientific Python selections changed. Review the edit again.')
+            store.data['lab314_packages']=after
+            store.save()
+        return 0
     if action=='reset' or (action=='remove' and component!='spyder' and not args.package):
         scope=None if action=='reset' else component
         proposal=removal_plan(store,host,scope)
@@ -1829,15 +2019,20 @@ def main(argv,host,store=None):
             return result
     if action=='remove':
         with inspection(host):
-            package_removal(store,host,component,args.package,True)
-        if args.plan or not confirm(args,'REMOVE'):
-            return 0
-        with store.locked():
-            package_removal(store,host,component,args.package,False)
+            proposal=package_removal(store,host,component,args.package,True)
+            if proposal is None or args.plan or not confirm(args,'REMOVE'):
+                return 0
+            with store.locked():
+                package_removal(store,host,component,args.package,False,proposal)
         return 0
     with inspection(host):
         options={'wlan_country':args.wlan_country} if args.wlan_country else {}
         approved_plan=software_action(store,host,action,component,args.package,True,**options)
+    if args.expect_plan and args.expect_plan!=approved_plan:
+        raise ValueError('Package maintenance differs from the previously reviewed transaction.')
+    optional_request=(component=='lab314' and (action=='add' or set(args.package)&(set(saved_packages(store.data))|{'pytorch'})))
+    if args.yes and not args.plan and not args.expect_plan and optional_request:
+        raise ValueError('Unattended optional package approval requires --expect-plan ID from the preview.')
     if args.plan or not confirm(args):
         return 0
     if component=='wolfram' and approved_plan and args.yes and not args.accept_wolfram_license:

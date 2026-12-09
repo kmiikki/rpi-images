@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.2 · Raspberry Pi OS Trixie · 2026-12-09
+
+- Disconnect installer-managed SSHFS mappings through the same verified normal unmount on Enter and Ctrl+C. Busy mappings support retry.
+- Audit shared Python prefixes using ownership, effective group membership, POSIX ACLs, parent directories and link targets.
+- Report the standalone QtWebEngine renderer and Spyder GUI/console results separately. Give desktop session guidance when X11 authorization fails.
+- Manage optional native lab314 packages through a reviewed conda-forge transaction and retain direct package selections. Include ARM64 CPU PyTorch. Lab314 updates resolve stable Spyder and its kernel against Python 3.14 and OpenCV 5.1.0.
+- Reconcile bounded persistent journald storage and verify a current-boot entry on disk across GENERAL, HOME and AALTO.
+
 ## v1.0.1 · Raspberry Pi OS Trixie · 2026-12-08
 
 - Align lab314 with the Scientific Python 0.9.6 conda-forge defaults on ARM64. Add structlog and explicitly request CPU Arrow, GPL FFmpeg and HDF5.

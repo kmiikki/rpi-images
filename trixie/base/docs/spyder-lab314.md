@@ -21,6 +21,21 @@ The launcher also selects `/opt/conda/bin/conda` for Spyder's kernel startup.
 Qt and dynamic loader settings are scoped to this application. The launcher
 keeps saved Spyder settings, interpreter preferences and projects.
 
+A desktop user's update notification can be passed to the administrator.
+Update the integrated IDE and its kernels from the installer. It reviews
+the compatible conda-forge transaction for the shared lab314 prefix.
+The normal desktop launcher preserves Spyder's notification preferences.
+[Lab314 package maintenance](lab314-maintenance.md#manage-direct-optional-packages)
+
+An X11 authorization error or “could not connect to display” means the
+process could not connect to the desktop display. The xcb plugin can be
+installed and still encounter this error. Launch from a terminal opened on
+the local desktop with the logged-in user account. If setup ran during this
+session, sign out and back in. Complete a pending system reboot before visual
+acceptance. The launcher checks the X11 connection with the current credentials.
+In the 8 December lab run a reboot restored access. The earlier session and
+authorization state were unavailable for retrospective diagnosis.
+
 ## Formatted Help and camera work
 
 On Raspberry Pi 5, the stock 4 KiB kernel addresses a page-size problem in
@@ -145,6 +160,17 @@ graphical session as the normal user:
 ```sh
 /opt/lab314/bin/python -IB install/check_spyder_gui.py
 ```
+
+Standalone HTML and JavaScript have their own PASS or FAIL. A failing
+standalone renderer leaves the diagnostic exit status nonzero. When the
+isolated Spyder console succeeds, its result is PASS and the renderer is
+reported as LIMITED separately. The 8 December laboratory acceptance passed the
+IPython console, NumPy, OpenCV, Matplotlib, Plots and formatted NumPy Help.
+
+AsyncSSH can emit a Cryptography DSA deprecation warning during startup.
+The lab observed the warning alongside working Spyder. Keep it visible.
+When a future Cryptography release removes a DSA interface still used by
+AsyncSSH, repeat the import and kernel tests with the compatible package set.
 
 The diagnostic labels its result **Isolated** and leaves normal desktop
 acceptance pending. It uses a temporary Spyder profile. It tests actual Qt platform

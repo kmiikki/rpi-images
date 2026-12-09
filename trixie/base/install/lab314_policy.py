@@ -12,28 +12,9 @@ from packaging.utils import canonicalize_name as canonical
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
-CONFIG = Path(__file__).resolve().parents[1]/'config/lab314'
-
-
-def policy():
-    return json.loads((CONFIG/'requirements.json').read_text())
-
-
-def opencv_specs():
-    return [f"opencv[version='{policy()['native']['opencv_version']}',build='qt6*']"]
-
-
-def native_conda_specs(with_spyder=True):
-    config = policy()
-    specs = [*config['conda'], *config['native']['conda'], *opencv_specs()]
-    specs.extend(name.lower() for name in config['imports'] if name != 'opencv-python')
-    if with_spyder:
-        specs.append(config['native']['spyder'])
-    return specs
-
-
-def conda_spec_name(spec):
-    return re.split(r'[\[<>=!]', spec, maxsplit=1)[0]
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from lab314_selection import (CONFIG, check_cpu_plan, conda_spec_name, missing_optional, native_conda_specs,
+                              opencv_specs, optional_names, optional_spec, policy, saved_packages)
 
 
 def protect_graphics_versions(transaction):
@@ -43,6 +24,14 @@ def protect_graphics_versions(transaction):
         if Version(after[name][0]) < Version(before[name][0]):
             raise ValueError(f'{name} would downgrade from {before[name][0]} to {after[name][0]}; '
                              'review the affected packages in targeted maintenance.')
+
+
+def reject_downgrades(transaction):
+    for name,(old,_) in transaction['UNLINK'].items():
+        if name in transaction['LINK']:
+            new=transaction['LINK'][name][0]
+            if new!=old and Version(new)<Version(old):
+                raise ValueError(f'The plan would downgrade {name} from {old} to {new}.')
 
 
 def native_layout(prefix):
@@ -71,6 +60,49 @@ def solved_spyder(plan):
                 return record['version']
             raise ValueError(f'The conda-forge solve selected a non-stable Spyder version: {version}')
     raise ValueError('The conda-forge solve did not select a Spyder package')
+
+
+def stable_spyder_versions(query):
+    rows=query(['search','--override-channels','-c','conda-forge','--subdir','linux-aarch64','--json','spyder'])
+    versions={Version(r['version']) for r in rows.get('spyder',[]) if r.get('subdir') in ('noarch','linux-aarch64')}
+    stable=sorted((v for v in versions if not v.is_prerelease and not v.is_devrelease),reverse=True)
+    if not stable:
+        raise ValueError('Conda-forge returned no stable ARM64/noarch Spyder candidates. Check channel availability.')
+    return stable
+
+
+def prefer_stable_spyder(specs,solve,query,current):
+    """Try released channel versions in order. Exact candidates live only in this solve."""
+    candidates=stable_spyder_versions(query)
+    requirement=Requirement(policy()['native']['spyder'])
+    baseline=Version(current)
+    roots=[s for s in specs if conda_spec_name(s)!='spyder']
+    if candidates[0] not in requirement.specifier:
+        print(f'Latest stable conda-forge Spyder {candidates[0]} is outside {requirement}.',flush=True)
+    reasons=[]
+    for version in candidates:
+        if version < baseline or version not in requirement.specifier:
+            continue
+        try:
+            result=solve([*roots,'spyder=='+str(version)])
+            if result.get('success') is False:
+                raise ValueError(str(result.get('message') or result))
+        except (ValueError,subprocess.CalledProcessError) as error:
+            detail=str(error)
+            if isinstance(error,subprocess.CalledProcessError):
+                detail=error.stdout or error.stderr or detail
+            if not any(term in detail.lower() for term in ('unsatisfiable','incompatible','could not solve','packagesnotfound',
+                                                           'would downgrade','ownership boundary','without replacement')):
+                raise
+            reasons.append(f'Spyder {version}: {detail.strip()}')
+            print(reasons[-1],flush=True)
+            continue
+        solved=next((r['version'] for r in result.get('actions',{}).get('LINK',[]) if r['name']=='spyder'),current)
+        if Version(solved)!=version:
+            raise ValueError(f'Conda returned Spyder {solved} while resolving {version}. Review the plan.')
+        print(f'Conda-forge latest stable: {candidates[0]}. Compatible Spyder: {version}.',flush=True)
+        return result
+    raise ValueError(f'No compatible stable Spyder at or above {current} satisfies {requirement}.\n'+'\n'.join(reasons))
 
 
 def selected_ide(prefix):
@@ -170,9 +202,45 @@ def ownership(prefix):
     return conda,pip,frozen
 
 
+def check_removal(prefix, names):
+    """Conda removal cannot see PyPI distribution aliases or wheel requirements."""
+    aliases = {canonical(n) for n in names}
+    for path in (prefix/'conda-meta').glob('*.json'):
+        record = json.loads(path.read_text())
+        if record['name'] not in names:
+            if any(re.split(r'[\s<>=!\[]', dep, maxsplit=1)[0] in names for dep in record.get('depends', [])):
+                raise ValueError(f"{record['name']} depends on a selected package. Keep it installed or forget the request.")
+            continue
+        for relative in record.get('files', []):
+            file = Path(relative)
+            if file.name == 'METADATA' and file.parent.name.endswith('.dist-info'):
+                aliases.add(canonical(file.parent.name.removesuffix('.dist-info').rsplit('-',1)[0]))
+    for dist in prefix_distributions(prefix):
+        if canonical(dist.metadata['Name']) in aliases:
+            continue
+        for text in dist.requires or []:
+            req = Requirement(text)
+            if canonical(req.name) not in aliases:
+                continue
+            owner=dist.metadata['Name']
+            if not req.marker or req.marker.evaluate({'extra':''}):
+                raise ValueError(f"{owner} declares {req}. Keep the dependency or forget the request.")
+            extras=dist.metadata.get_all('Provides-Extra', [])
+            if any(req.marker.evaluate({'extra':extra}) for extra in extras):
+                raise ValueError(f"{owner} can require {req} via an extra. Its active extras are unrecorded; "
+                                 "forget the direct request to retain the installed dependency.")
+
+
 if __name__=='__main__':
-    if sys.argv[1:] in (['--conda-specs','integrated'], ['--conda-specs','none']):
-        print('\n'.join(native_conda_specs(sys.argv[-1]=='integrated')))
+    if sys.argv[1:3] in (['--conda-specs','integrated'], ['--conda-specs','none']):
+        print('\n'.join([*(optional_spec(n) for n in optional_names(sys.argv[3:])),
+                          *native_conda_specs(sys.argv[2]=='integrated')]))
+    elif sys.argv[1:2] == ['--check-removal']:
+        try:check_removal(Path(sys.prefix),set(optional_names(sys.argv[2:])))
+        except ValueError as error:sys.exit(f'ERROR: {error}')
+    elif sys.argv[1:2] == ['--check-requests']:
+        if missing:=missing_optional(Path(sys.prefix),optional_names(sys.argv[2:])):
+            sys.exit('Missing requested Conda packages: '+', '.join(missing))
     elif sys.argv[1:] == ['--solved-spyder']:
         try:print(solved_spyder(json.load(sys.stdin)))
         except ValueError as error:sys.exit(f'ERROR: {error}')

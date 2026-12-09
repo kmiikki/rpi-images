@@ -11,6 +11,8 @@ import stat
 import tempfile
 import uuid
 
+from environment_access import PrefixAccess
+
 STATE_DIR = Path('/var/lib/rpi-images')
 UNKNOWN = 'Original state unknown – automatic restoration unavailable.'
 ABSENT = {'kind': 'absent'}
@@ -69,11 +71,11 @@ def sync_directory(path):
         os.close(fd)
 
 
-def tree_fingerprint(root, *, root_only_group=False, ignore_package_cache=False):
-    """Inventory file identity and change metadata without following links or mounts."""
+def tree_fingerprint(root, *, boundary=Path('/'), ignore_package_cache=False, permissions_only=False):
+    """Audit the shared prefix. Keep the existing lifecycle digest format."""
+    access = PrefixAccess(root, boundary)
+    access.check_ancestors()
     root_stat = root.lstat()
-    if root_stat.st_mode & 0o022 or root_stat.st_uid != os.geteuid():
-        raise ValueError(f'Environment root is writable by other accounts or is not operator-owned: {root}')
     if root.is_mount():
         raise ValueError(f'Mounted environment requires manual review: {root}')
     # Same-device bind mounts cannot be detected by st_dev alone.
@@ -95,19 +97,23 @@ def tree_fingerprint(root, *, root_only_group=False, ignore_package_cache=False)
             kind = stat.S_IFMT(info.st_mode)
             if kind not in (stat.S_IFDIR, stat.S_IFREG, stat.S_IFLNK) or info.st_dev != root_stat.st_dev:
                 raise ValueError(f'Mount or special path in environment: {path}')
-            write_mask = 0o002 if root_only_group and info.st_uid==info.st_gid==0 else 0o022
-            if info.st_uid != root_stat.st_uid or info.st_mode & write_mask and kind != stat.S_IFLNK:
-                raise ValueError(f'Environment contains a path writable by other accounts: {path}')
+            access.check(path, info)
             if ignore_package_cache and path==root/'pkgs' and kind==stat.S_IFDIR:
                 # This operation uses a private package cache, never the base cache.
                 dirs.remove(name)
                 continue
             target = os.readlink(path) if kind == stat.S_IFLNK else ''
+            if target:
+                access.check_target(path, target, root/'pkgs' if ignore_package_cache else None)
+            if permissions_only:
+                continue
             # ctime also detects content changed with its modification time restored.
             entry = [str(path.relative_to(root)), info.st_mode, info.st_ino,
                      info.st_size, info.st_mtime_ns, info.st_ctime_ns, target]
             digest.update(json.dumps(entry).encode() + b'\n')
             count += 1
+    if permissions_only:
+        return
     return {'kind': 'tree', 'sha256': digest.hexdigest(), 'entries': count,
             'inode': root_stat.st_ino, 'device': root_stat.st_dev}
 
@@ -198,7 +204,7 @@ class Store:
         if tree:
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError(f'Expected a regular environment directory: {path}')
-            return tree_fingerprint(path)
+            return tree_fingerprint(path, boundary=self.root)
         metadata = dict(mode=stat.S_IMODE(info.st_mode), uid=info.st_uid, gid=info.st_gid)
         if stat.S_ISLNK(info.st_mode):
             return dict(kind='symlink', target=os.readlink(path), **metadata)

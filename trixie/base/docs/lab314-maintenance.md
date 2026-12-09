@@ -95,6 +95,35 @@ wheel maintenance requires a reviewed plan and explicit `--allow-legacy-wheels`.
 The add-only wheel path verifies exact URLs and SHA-256 values. Use separately
 reviewed maintenance if installed dependencies must change.
 
+### Shared-prefix write access
+
+Privileged maintenance checks the scientific prefix and the Conda runtime
+with the system Python before running the package solver. Root must own the
+installed payload and its ancestor directories. Conda packages can contain
+root:root files with mode 0664. Group write is accepted when the local NSS
+account database establishes that only UID 0 holds GID 0 as a primary or
+supplementary group. External or unrecognized identity providers require
+administrator review. World write, ownership by another UID, and effective
+write access through another group or named ACL entry fail the check. The
+audit also examines inherited default ACLs on directories and the effective
+ACL mask. Use `namei -l PATH` and `getfacl -p PATH` on the reported path
+and its parents to locate the grant.
+
+The audit checks each component of a symbolic link target, including directories
+where a name could be replaced. Directory links must refer to an audited
+subtree. Hard-linked package cache entries share their installed inode's
+permissions and ACL. Maintenance with a private Conda cache can skip the
+base cache contents while still checking every installed alias. The audit
+reads metadata without changing file permissions, owners or package files.
+
+On the test Pi, the Conda record for `spyder-base` 6.1.9 includes
+`Menu/spyder-menu.json` once. The file was root:root, mode 0644. The
+installer's desktop reconciliation creates no backup of this menu definition.
+The `.bak` seen on the laboratory machine was absent both before and after the
+test Pi update. Its origin on the laboratory machine remains unconfirmed.
+Inspect the local package record and any administrator changes before deciding
+whether to remove a pre-existing backup.
+
 ### Python isolation
 
 The prefix-local `pyvenv.cfg` disables the user site before Python reads
@@ -115,7 +144,10 @@ gzip, shuffle, Fletcher32, structlog JSON and the PySerial software loopback.
 
 ### Raspberry Pi 5 owner acceptance
 
-Status for v1.0.1: **open on Raspberry Pi 5**.
+The 9 December v1.0.2 follow-up passed the scientific stack and isolated
+Spyder console on a HOME Raspberry Pi 5. The normal desktop and AALTO/CHEM
+checks below remain **PENDING ACCEPTANCE**.
+[Physical results](tr2-home-acceptance.md#9-december-2026-laboratory-follow-up)
 
 1. Get the GitHub `main` checkout. In `trixie/base/install`, run
    `bash setup-rpi.sh --version` and `sudo bash setup-rpi.sh` with the usual
@@ -229,6 +261,71 @@ Python from the repository root:
 LAB314_ARM64_16K_PREFIX=/opt/lab314 /opt/lab314/bin/python -B -m unittest discover \
   -s trixie/base/tests -p test_lab314_kernel.py -v
 ```
+
+## Manage direct optional packages
+
+On a native ARM64 Scientific Python installation, open **Manage optional
+Scientific Python packages** in `sudo bash setup-rpi.sh --manage`. The menu
+can list installed Conda and pip packages, add a conda-forge request, update
+it, remove it, or forget the request while keeping its files. Enter several
+names separated by spaces to review them together. All commands below run
+from `trixie/base/install`.
+
+```sh
+sudo bash setup-rpi.sh --manage --action packages
+sudo bash setup-rpi.sh --manage --action add --package simplejson --plan
+sudo bash setup-rpi.sh --manage --action add --package simplejson
+sudo bash setup-rpi.sh --manage --action update --component lab314 --package pytorch --plan
+sudo bash setup-rpi.sh --manage --action update --component lab314 --package pytorch
+sudo bash setup-rpi.sh --manage --action remove --component lab314 --package simplejson
+sudo bash setup-rpi.sh --manage --action forget --package simplejson
+```
+
+The update form for PyTorch also adds it when absent. Repeat `--package NAME`
+for multiple optional packages. Preview includes every changed version and build.
+For unattended approval use `--yes --expect-plan ID` with the printed
+`CONDA PLAN TOKEN`. A changed transaction requires a new review. Close
+applications using the environment before applying. Removal uses the existing
+`REMOVE` confirmation. It checks declared Python requirements, including pip
+consumers and Conda distribution aliases, and rejects collateral removals.
+External scripts with undeclared imports need operator review. **Forget** keeps
+the package available for those scripts.
+
+The installer saves direct names in `lab314_packages` in the private
+`/var/lib/rpi-images/installation.json` after a successful operation.
+Dependencies remain installed as required by the solver and have no direct
+selection entry. Install, reconciliation, targeted repair and whole-environment
+updates reuse the saved list. Reconciliation restores missing requests only
+when the solver can keep existing builds. Packages needed by the standard
+scientific environment stay under the base manifest. Optional additions use
+conda-forge. Existing pip distributions retain their owner and use the explicit
+wheel maintenance procedure below.
+
+PyTorch uses conda-forge's `linux-aarch64` CPU build with the installed Python
+3.14 ABI. The solver keeps the current OpenCV 5.1 version and its Qt6 variant.
+It can select compatible dependency upgrades and threading providers, including
+OpenMP-enabled OpenBLAS. The preview includes any scientific defaults missing
+from an earlier installation. It displays the resulting changes and rejects
+downgrades, removals without replacement and pip ownership conflicts. The
+offline transaction must match the reviewed versions and builds before Conda
+installs it. The PyTorch and libtorch build
+records are checked for the CPU variant. CUDA packages are rejected.
+
+Lab314 Update, including a targeted PyTorch update, and Update All look up the
+stable Spyder versions available for ARM64 on conda-forge. An installation with
+integrated Spyder requests the newest supported stable candidate and resolves
+its kernel in the same transaction. If a candidate cannot be solved, the
+installer reports its constraint conflict and tries the next stable release.
+Candidate versions and exact transaction builds apply only to that operation.
+A scientific installation without an integrated IDE keeps its separate layout.
+Desktop users can see Spyder's normal update notifications. An administrator
+applies updates to the shared environment through the installer.
+
+The installer supplies the integrated desktop launcher. When updating Spyder
+it disables Conda's duplicate shortcut action for that transaction. The package
+file and collision checks still run. A historical whole-prefix removal conflict
+continues to block recursive deletion. Update All checks current access rights,
+the affected Conda files and the offline transaction independently.
 
 ## Identify ownership, then update a selected package
 

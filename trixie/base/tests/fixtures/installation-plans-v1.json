@@ -63,7 +63,7 @@
       ],
       [
         "profile",
-        "NTP ntp.aalto.fi; SSH keep"
+        "NTP ntp.aalto.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "chromium",
@@ -171,7 +171,7 @@
       ],
       [
         "profile",
-        "NTP ntp.aalto.fi; SSH keep"
+        "NTP ntp.aalto.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "chromium",
@@ -277,7 +277,7 @@
       ],
       [
         "profile",
-        "NTP ntp.aalto.fi; SSH keep"
+        "NTP ntp.aalto.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "chromium",
@@ -383,7 +383,7 @@
       ],
       [
         "profile",
-        "NTP ntp.aalto.fi; SSH keep"
+        "NTP ntp.aalto.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "chromium",
@@ -489,7 +489,7 @@
       ],
       [
         "profile",
-        "NTP ntp.aalto.fi; SSH keep"
+        "NTP ntp.aalto.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "chromium",
@@ -595,7 +595,7 @@
       ],
       [
         "profile",
-        "NTP ntp.aalto.fi; SSH keep"
+        "NTP ntp.aalto.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "chromium",
@@ -699,7 +699,7 @@
       ],
       [
         "profile",
-        "NTP pool.ntp.org time.cloudflare.com; SSH keep"
+        "NTP pool.ntp.org time.cloudflare.com; SSH keep; bounded persistent system journal"
       ],
       [
         "system",
@@ -791,7 +791,7 @@
       ],
       [
         "profile",
-        "NTP pool.ntp.org time.cloudflare.com; SSH keep"
+        "NTP pool.ntp.org time.cloudflare.com; SSH keep; bounded persistent system journal"
       ],
       [
         "system",
@@ -883,7 +883,7 @@
       ],
       [
         "profile",
-        "NTP time.mikes.fi; SSH keep"
+        "NTP time.mikes.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "system",
@@ -979,7 +979,7 @@
       ],
       [
         "profile",
-        "NTP time.mikes.fi; SSH keep"
+        "NTP time.mikes.fi; SSH keep; bounded persistent system journal"
       ],
       [
         "system",

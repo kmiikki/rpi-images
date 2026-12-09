@@ -162,6 +162,18 @@ with tempfile.TemporaryDirectory(prefix='lab314-check-') as tmp:
     import rtree, gmpy2, formulaic, exifread, networkx
     import imageio_ffmpeg
 
+    if native and any((prefix/'conda-meta').glob('pytorch-[0-9]*.json')):
+        from lab314_selection import check_cpu_plan
+        check_cpu_plan({}, prefix)
+        torch, _ = managed_import('torch', prefix)
+        assert torch.version.cuda is None
+        rgb = np.full((2, 2, 3), 2, np.uint8)
+        rhs = cv2.cvtColor(rgb, cv2.COLOR_BGR2GRAY)[0].astype(np.float64)
+        solution = torch.from_numpy(la.solve(np.diag([1., 2.]), rhs)).requires_grad_()
+        solution.square().sum().backward()
+        np.testing.assert_allclose(solution.grad.numpy(), [4., 2.])
+        print('PASS CPU PyTorch, NumPy, SciPy, OpenCV and autograd', torch.__version__)
+
     assert np.allclose(la.solve([[2., 0], [0, 4]], [4., 8.]), [2, 2])
     x = np.arange(6.).reshape(-1, 1)
     y = x[:, 0]*2+1

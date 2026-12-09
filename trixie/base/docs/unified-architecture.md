@@ -46,6 +46,7 @@ preferences are separate from runtime rpi-share catalogs.
 | Approved primary/invoking NOPASSWD policy | `account-policy.sh`, reused by `install_rpi_base.sh` |
 | Installation preference export/edit/validation | `profile-builder.py`, `installation_profiles.py` |
 | Profile NTP/SSH configuration | `pre_profile.sh`; standalone `pre_home.sh`/`pre_aalto.sh` |
+| Persistent default journal and current-boot disk check | `journal_policy.py`, lifecycle-managed journald drop-in |
 | First-install OS upgrade and later reviewed updates | `os_upgrade.py`, existing Trixie APT repositories |
 | Scientific OS dependencies | `install_rpi_base.sh`, existing APT package lists |
 | Conda bootstrap | `install_conda_base.sh` |
@@ -144,3 +145,33 @@ No remote connection, real ACL acceptance, physical camera/GUI behavior or clean
 image installation is implied by static and mocked automated tests. See the
 [installation guide](unified-setup.md) and [catalog specification](rpi-share-catalog.md)
 for operational commands and acceptance boundaries.
+
+## Laboratory maintenance
+
+The three profiles reconcile bounded persistent logging with the same managed
+file and recovery receipts. The default makes the system journal persistent
+and sets `SystemMaxUse=200M`. This replaces the Raspberry Pi OS vendor's
+volatile default. The installer reads systemd's ordered configuration and
+preserves explicit administrative storage or size settings. Diagnose and
+Verify check the boot ID of an entry read directly from the machine's disk
+journal. Repair reuses the tracked drop-in. A matching configuration and
+working disk journal need no service restart.
+
+The cap limits retained history on microSD. Write volume still depends on
+message rate. Rotation, compression and sync intervals use systemd defaults.
+A sudden loss of power can lose recent entries. The installer never vacuums
+existing logs as part of reconciliation.
+
+```sh
+sudo bash setup-rpi.sh --manage --action repair --component journal --plan
+sudo bash setup-rpi.sh --manage --action repair --component journal
+sudo bash setup-rpi.sh --manage --action verify --component journal
+sudo journalctl --list-boots
+sudo journalctl --boot=-1
+```
+
+The native lab314 package manager records administrator-requested optional
+Conda names in the installation receipt (`lab314_packages`). Solver-selected
+dependencies stay in Conda metadata. The CLI and menu review the same
+transaction. See [lab314 maintenance](lab314-maintenance.md) for selections,
+package ownership and removal checks.

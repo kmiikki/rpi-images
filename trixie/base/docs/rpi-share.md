@@ -29,7 +29,7 @@ Follow the prompts:
 2. Select storage location
 3. Enter your username
 4. Copy files
-5. Press Enter to disconnect
+5. Close files and leave the mounted directory. Press Enter or Ctrl+C to disconnect.
 
 ---
 
@@ -148,11 +148,18 @@ Check active mounts:
 rpi-share --status
 ```
 
-Clean up:
+If disconnect reports that the share is busy, close its files and terminals, then
+press Enter to retry. Choosing `q` leaves the share mounted. From the same local
+account, recover recorded mappings with:
 
 ```bash
 rpi-share --cleanup
 ```
+
+A mapping opened with an older client has no ownership record. Finish its
+existing session first. For a known legacy SSHFS mount, its original local
+owner can run `fusermount3 -u /media/rpi-share/<gateway>/<share>` after
+closing files. Run `rpi-share --status` to verify the result.
 
 Check dependencies:
 

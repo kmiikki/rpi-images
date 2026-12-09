@@ -28,11 +28,12 @@ import wlan
 import wolfram
 import os_upgrade
 from diagnostics import Log, redact
-from installation_state import Store
+from lab314_selection import saved_packages
+from installation_state import Store, tree_fingerprint
 
 HERE=Path(__file__).resolve().parent
 BASE=HERE.parent
-VERSION='1.0.1'
+VERSION='1.0.2'
 locale_environment = locale_setup.keyboard['locale_environment']
 SHARE_NAMES = {'GENERAL': 'rpi-share.json', 'HOME': 'rpi-share.home.json', 'AALTO': 'rpi-share.aalto.json'}
 SHARE_EXAMPLE = 'rpi-share.example.json'
@@ -218,8 +219,11 @@ class Host:
                 or any(not os.access(path,os.X_OK) or not path.resolve().is_relative_to(p)
                        for path in executables)):
             raise ValueError(message)
-        if os.geteuid()==0 and (p.stat().st_uid!=0 or p.stat().st_mode&0o022 or p.parent.resolve()!=p.parent):
-            raise ValueError(f'Unsafe owner, mode or parent for environment {p}; preserve it for manual review.')
+        if os.geteuid() == 0:
+            if p not in (Path('/opt/conda'), Path('/opt/rpi')):
+                tree_fingerprint(p, permissions_only=True)
+            elif p.stat().st_uid != 0 or p.stat().st_mode & 0o022 or p.parent.resolve() != p.parent:
+                raise ValueError(f'Unsafe owner, mode or parent for environment {p}; preserve it for manual review.')
         records=list(metadata.glob('python-[0-9]*.json'))
         if len(records)!=1 or records[0].is_symlink():
             raise ValueError(message)
@@ -603,7 +607,7 @@ def resolve(a,state,host):
 
 
 def stages(a,plan):
-    c=plan['components'];result=[('accounts','KEEP existing passwords; create only missing approved accounts'),('profile','NTP '+plan['ntp']+'; SSH '+plan['ssh'])]
+    c=plan['components'];result=[('accounts','KEEP existing passwords; create only missing approved accounts'),('profile','NTP '+plan['ntp']+'; SSH '+plan['ssh']+'; bounded persistent system journal')]
     if plan.get('wlan_country'):
         result.append(('wlan',f'Enable WLAN in {plan["wlan_country"]}'))
     if plan.get('desktop_account') and plan.get('keyboard_layout') in ('fi','se'):
@@ -697,6 +701,7 @@ def apply(a,plan,state,host):
                     DO_APT_UPGRADE='0',INSTALL_APT_SPYDER='0')
     if a.ide_prefix and not plan['native_lab']:host.env['LAB314_SPYDER_PYTHON']=str(a.ide_prefix/'bin/python')
     core_failed=False
+    conda_runtime_checked=False
     def shell(name,*args):host.run(['bash',HERE/name,*args])
     def update_ide():
         parent=a.ide_prefix.parent
@@ -715,6 +720,9 @@ def apply(a,plan,state,host):
         try:
             with lifecycle.track_stage(store,host,name,a,plan,state) if store else nullcontext():
                 detail=''
+                if store and not conda_runtime_checked and name in ('lab314','spyder-add','spyder-kernel','spyder-ide'):
+                    lifecycle.audit_conda_runtime(store)
+                    conda_runtime_checked=True
                 if name=='accounts':
                     if store and plan.get('reconcile'):
                         lifecycle.reconcile_accounts(store,host,plan,state,accounts.ensure_user)
@@ -733,6 +741,7 @@ def apply(a,plan,state,host):
                     script='pre_home.sh' if plan['profile']=='HOME' else 'pre_aalto.sh' if plan['profile']=='AALTO' else 'pre_profile.sh'
                     if store:
                         lifecycle.reconcile_profile(store,host,plan)
+                        lifecycle.reconcile_journal(store,host)
                     else:
                         shell(script,*(['GENERAL'] if script=='pre_profile.sh' else []))
                 elif name=='wlan':
@@ -759,13 +768,14 @@ def apply(a,plan,state,host):
                 elif name=='spyder-ide':
                     if not plan['existing_ide'] or a.update_existing:update_ide()
                 elif name=='lab314':
+                    requests=[arg for p in saved_packages(store.data if store else {}) for arg in ('--requested',p)]
                     if not plan['existing_lab'] or a.update_existing:
                         flags = ['--external-spyder'] if a.ide_prefix else [] if plan['components']['spyder'] else ['--without-spyder']
-                        shell('create_lab314_env.sh','--prefix',a.lab_prefix,*flags)
+                        shell('create_lab314_env.sh','--prefix',a.lab_prefix,*flags,*requests)
                     elif store:
                         record=store.directory/f'lab314-defaults-{uuid4().hex}'
                         host.run([a.lab_prefix/'bin/python','-IB',HERE/'update_lab314.py','--prefix',a.lab_prefix,
-                                  '--add-defaults','--apply','--record-dir',record])
+                                  '--add-defaults',*requests,'--apply','--record-dir',record])
                         flags=['--require-spyder'] if plan['existing_spyder'] and not a.ide_prefix else []
                         if previous_lab in ('running','failed'):
                             flags.append('--functional')
@@ -920,8 +930,8 @@ def apply(a,plan,state,host):
     if plan['components']['spyder']:
         lifecycle.spyder_pending()
         if host.exists(a.lab_prefix/'conda-meta/qt-webengine-5.15.15-h6406779_4.json'):
-            print('LIMITED standalone QtWebEngine: this build failed the standalone renderer test on Trixie.')
-            print('Verify formatted Spyder Help with Ctrl+I. If it is blank, use Plain Text or an external browser.')
+            print('LIMITED standalone QtWebEngine: the installed build previously failed the default-sandbox renderer probe on tr3. This setup did not run that probe.')
+            print('Run check_spyder_gui.py from the logged-in desktop to test this device. Check formatted Help with Ctrl+I in Spyder.')
     for name,selected in plan['components'].items():
         if not selected:print('NOT SELECTED',name)
     if any(status in ('FAIL','BLOCKED') for _,status,_ in results):

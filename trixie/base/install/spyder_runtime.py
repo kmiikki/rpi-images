@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import subprocess
 import sys
 import tempfile
 
@@ -61,7 +62,29 @@ def select_platform(env, plugins):
         return 'xcb'
     if env.get('WAYLAND_DISPLAY'):
         raise ValueError('Spyder Qt has no Wayland plugin or usable XWayland display. Check desktop XWayland.')
-    raise ValueError('Spyder needs a desktop display and a compatible Qt platform plugin.')
+    if env.get('DISPLAY'):
+        raise ValueError('The installed Qt binding has no xcb platform plugin for this display.')
+    raise ValueError('No desktop display in this session. Open a terminal in the logged-in graphical desktop.')
+
+
+def check_display_session(platform_name, env):
+    if platform_name != 'xcb':
+        return
+    # Ask X11 to authenticate this process, without reading or printing its cookie.
+    probe = ("import ctypes, sys; x = ctypes.CDLL('libX11.so.6'); "
+             "x.XOpenDisplay.restype = ctypes.c_void_p; sys.exit(0 if x.XOpenDisplay(None) else 1)")
+    try:
+        child = subprocess.run(['/usr/bin/python3', '-IB', '-c', probe], env=env, timeout=5,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    except subprocess.TimeoutExpired:
+        raise ValueError('The X11 display timed out. Retry in a fresh local desktop session.') from None
+    if child.returncode:
+        if 'libX11.so.6' in child.stderr and 'cannot open shared object file' in child.stderr:
+            raise ValueError('The system X11 client library is unavailable for display verification.')
+        context = 'SSH session' if env.get('SSH_CONNECTION') or env.get('SSH_TTY') else 'current session'
+        raise ValueError(f'The {context} cannot open the X11 display with its current authorization. '
+                         'Launch Spyder from a terminal in the logged-in desktop as the same user. '
+                         'Sign out and back in if the session predates setup. Complete any pending reboot.')
 
 
 def preserve_arrow_warning(original):
@@ -201,6 +224,7 @@ def main():
             del os.environ[key]
         _, _, _, plugins = platform_plugins()
         os.environ['QT_QPA_PLATFORM'] = select_platform(env, plugins)
+        check_display_session(os.environ['QT_QPA_PLATFORM'], env)
         from spyder.app.start import main as start_spyder
         compatibility = enable_console_compatibility()
         if trace:

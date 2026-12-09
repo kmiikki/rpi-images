@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from diagnostics import redact
 from lab314_kernel import process_status
-from spyder_runtime import (environment_summary, isolated_environment,
+from spyder_runtime import (check_display_session, environment_summary, isolated_environment,
                             platform_plugins, select_platform)
 from spyder_session_trace import LOADER_KEYS, trace_session
 
@@ -54,6 +54,7 @@ def qt_platform(offscreen=False):
     platform = 'offscreen' if offscreen else select_platform(os.environ, plugins)
     if platform not in plugins:
         raise ValueError(f'Qt platform {platform} is missing from {directory}')
+    check_display_session(platform, os.environ)
     os.environ['QT_QPA_PLATFORM'] = platform
     print(f'Qt: {binding} {version}; plugin: {plugins[platform]}', flush=True)
     return platform
@@ -116,6 +117,15 @@ def run_check(command, env, log, timeout):
     return child.returncode==0 and not allocator_error, status
 
 
+def report_smoke(completed, console_ok, web_ok):
+    spyder_ok = completed and console_ok
+    print(f'Isolated Spyder GUI and console smoke test: {"PASS" if spyder_ok else "FAIL"}')
+    if spyder_ok and not web_ok:
+        print('LIMITED standalone QtWebEngine. See webengine.log for the separate renderer failure.')
+    print('Normal desktop startup, Plots and formatted Help: PENDING ACCEPTANCE in the desktop session.')
+    return int(not (spyder_ok and web_ok))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes=parser.add_mutually_exclusive_group()
@@ -170,9 +180,13 @@ def main():
                                    out/'qt-platform.log', 30)
     print(f'Qt platform: {"PASS" if platform_ok else "FAIL"} ({status})', flush=True)
     if not platform_ok:
+        log = (out/'qt-platform.log').read_text()
+        if 'current authorization' in log or 'No desktop display' in log or 'could not connect to display' in log.lower():
+            print('PENDING ACCEPTANCE: retry as the logged-in local desktop user after a fresh login '
+                  'or a pending reboot. The display connection failed before a Spyder window opened.')
         return 1
     web_ok, status = run_check([*command,*mode,'--probe','webengine'],env,out/'webengine.log',65)
-    print(f'QtWebEngine rendering: {"PASS" if web_ok else "FAIL"} ({status})', flush=True)
+    print(f'Standalone QtWebEngine (local HTML/JavaScript): {"PASS" if web_ok else "FAIL"} ({status})', flush=True)
     env['QT_QPA_PLATFORM'] = next(line.split(': ',1)[1] for line in (out/'qt-platform.log').read_text().splitlines()
                                   if line.startswith('Qt platform loaded: '))
     result_path = out/'gui'
@@ -184,11 +198,10 @@ def main():
     console_ok = evidence.get('result')=='PASS' and evidence.get('closed')
     print(f'Isolated Spyder GUI startup: {"PASS" if evidence.get("gui_started") else "FAIL"}')
     print(f'Isolated Spyder IPython console: {"PASS" if console_ok else "FAIL"} ({status})')
-    accepted = completed and console_ok and web_ok
-    print(f'Isolated graphical smoke test: {"PASS" if accepted else "FAIL"}')
-    print('Normal desktop graphical acceptance: PENDING')
+    if console_ok and evidence.get('pytorch_cpu_interop'):
+        print(f"PASS Spyder console with CPU PyTorch {evidence['pytorch_cpu_interop']}, NumPy, SciPy and OpenCV")
     print('Diagnostic directory:', out)
-    return int(not accepted)
+    return report_smoke(completed, console_ok, web_ok)
 
 
 if __name__=='__main__':

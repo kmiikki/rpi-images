@@ -119,7 +119,7 @@ assert np.allclose(solution,[2,2]) and polygon_area==4.0
 assert cv2.cvtColor(np.zeros((8,8,3),np.uint8),cv2.COLOR_BGR2GRAY).shape==(8,8)
 plt.figure();plt.plot([0,1,2],[0,1,4]);plt.title('Lab314 Spyder acceptance');plt.show()
 acceptance_state=dict(token=TOKEN,pid=os.getpid(),executable=sys.executable,python=sys.version,kernels=md.version('spyder-kernels'),ipython=md.version('ipython'),opencv=cv2.__version__,array=array_test.tolist(),area=polygon_area,shapely=SHAPELY_VERSION)
-NEGATIVE
+EXTRA_CHECKS
 open(MARKER,'w').write(json.dumps(acceptance_state))
 '''.replace('OFFSET', str(offset)).replace('TOKEN', repr(token))
     if args.reference_without_shapely:
@@ -128,7 +128,19 @@ open(MARKER,'w').write(json.dumps(acceptance_state))
     else:
         code = code.replace('SHAPELY_VERSION', 'shapely.__version__')
         code = code.replace('SHAPELY', 'import shapely\nfrom shapely.geometry import Polygon\npolygon_area=Polygon([(0,0),(2,0),(2,2),(0,2)]).area')
-    code = code.replace('NEGATIVE', 'del polygon_area' if args.negative_missing_variable else '')
+    checks = []
+    torch_prefix = Path(args.interpreter).parent.parent
+    if state['stage'] == 'first' and any((torch_prefix/'conda-meta').glob('pytorch-[0-9]*.json')):
+        checks.append("""import torch
+assert torch.version.cuda is None
+pixels = cv2.cvtColor(np.full((2,2,3), 2, np.uint8), cv2.COLOR_BGR2GRAY)
+v = torch.from_numpy(solution).requires_grad_()
+v.square().sum().backward()
+assert np.allclose(v.grad.numpy(), 2 * pixels[0])
+acceptance_state['pytorch_cpu_interop'] = torch.__version__""")
+    if args.negative_missing_variable:
+        checks.append('del polygon_area')
+    code = code.replace('EXTRA_CHECKS', '\n'.join(checks))
     code = code.replace('MARKER', repr(str(out / (token + '.json'))))
     state['expected'] = dict(token=token, executable=args.interpreter,
                             array=[[offset + row * 4 + col for col in range(4)]
@@ -216,6 +228,8 @@ def tick():
                 assert plots.thumbnails_sb._thumbnails, 'Plots pane has no figure'
                 ns.grab().save(str(out / (state['stage'] + '-variables.png')))
                 record('accepted', stage=state['stage'], kernel=state['kernel'], rows=rows)
+                if 'pytorch_cpu_interop' in state['kernel']:
+                    state['pytorch_cpu_interop'] = state['kernel']['pytorch_cpu_interop']
                 state['passed'].append(state['stage'])
                 if state['stage'] == 'first':
                     state['first_pid'] = state['kernel']['pid']
@@ -254,5 +268,6 @@ if orphan_pids:
     state['result'] = 'FAIL'
     record('kernel-processes-still-running', pids=orphan_pids)
 (out / 'result.json').write_text(json.dumps(dict(result=state['result'],
-    gui_started=state.get('gui_started',False), stages=state['passed'], closed=not orphan_pids), indent=2))
+    gui_started=state.get('gui_started',False), stages=state['passed'], closed=not orphan_pids,
+    pytorch_cpu_interop=state.get('pytorch_cpu_interop')), indent=2))
 real_exit(0 if state['result'] == 'PASS' else 1)

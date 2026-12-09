@@ -28,7 +28,13 @@ NAV_GROUPS=()
 CATALOG_TOOL="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/rpi_share_catalog.py"
 
 TARGET_MP=""
-MOUNTED_BY_THIS_SCRIPT=0
+SESSION_TOKEN=""
+CREATED_LEAF=0
+PREPARING=0
+TREE_LOCKED=0
+MOUNT_ERRORS=""
+SSHFS_NAME=""
+RECEIPT_TMP=""
 CRED_FILE=""
 
 die() {
@@ -54,7 +60,7 @@ Options:
   -g, --gateway NAME     Gateway name from the selected catalog
   -s, --share NAME       Share name from JSON, e.g. teamwork-t100, work-t100, root, code
   -u, --user USER        Remote username for sshfs/cifs
-  --cleanup              Unmount all known rpi-share mappings and exit
+  --cleanup              Unmount your recorded rpi-share mappings and exit
   --remove-dirs          Remove empty managed mountpoint directories, including base dir if possible
   --list                 List configured gateways and non-explicit shares
   --all                  Include explicit-only shares in --list
@@ -216,7 +222,7 @@ check_dependencies() {
 
     local fatal=0
 
-    for cmd in jq mountpoint mount umount sudo timeout; do
+    for cmd in jq awk flock mount umount sudo; do
         if command -v "$cmd" >/dev/null 2>&1; then
             echo "  OK: $cmd"
         else
@@ -347,7 +353,9 @@ status_known_mounts() {
         local mp
         mp="$(mountpoint_for "$gw" "$sh")"
 
-        if mountpoint -q "$mp"; then
+        local token
+        token=$(mount_token "$mp") || die "cannot read kernel mount table"
+        if [[ -n $token ]]; then
             echo "  $gw/$sh -> $mp"
             found=1
         fi
@@ -362,175 +370,208 @@ status_known_mounts() {
     [[ "$found" -eq 1 ]] || echo "  No active known mounts."
 }
 
-ensure_base_dir() {
-    if [[ ! -d "$BASE_MOUNT_DIR" ]]; then
-        sudo mkdir -p "$BASE_MOUNT_DIR"
-        sudo touch "$BASE_MOUNT_DIR/$MANAGED_MARKER"
+# Catalog identifiers and the fixed base contain no mountinfo escape characters.
+# Never stat the mounted leaf to determine whether the kernel still has it.
+mount_token() {
+    local boot_id
+    read -r boot_id < /proc/sys/kernel/random/boot_id || return 1
+    parse_mountinfo "$1" "$boot_id" < /proc/self/mountinfo
+}
+
+parse_mountinfo() {
+    awk -v mp="$1" -v boot="$2" -v gw="${1%/*}" -v base="$BASE_MOUNT_DIR" '
+        $5 == gw || $5 == base {
+            print "Mapping directory covered by another mount: " $5 > "/dev/stderr"
+            exit 1
+        }
+        $5 == mp {
+            for (i = 7; i <= NF && $i != "-"; i++) {}
+            if (++n > 1 || i + 3 > NF) exit 1
+            # Our SSHFS source contains a per-session nonce. Mount IDs and
+            # device minors alone can be recycled after a manual unmount.
+            source = $(i+2)
+            if ($(i+1) == "fuse.sshfs" && source !~ /^rpi-share-[0-9a-f-]+$/) source = "external"
+            print boot "/" $1 "/" $3 "/" source "/" $(i+1)
+        }
+    '
+}
+
+# Serialize directory and receipt changes between clients. The flock is on
+# the existing parent directory inode. Never hold it during authentication,
+# a mounted session or a busy-share retry prompt.
+lock_tree() {
+    if (( ! TREE_LOCKED )); then
+        exec 9<"${BASE_MOUNT_DIR%/*}" || return 1
+        flock -x 9 || return 1
+        TREE_LOCKED=1
     fi
 }
 
-prune_base_dir_if_managed() {
-    if [[ ! -d "$BASE_MOUNT_DIR" ]]; then
-        return 0
-    fi
-
-    if [[ ! -f "$BASE_MOUNT_DIR/$MANAGED_MARKER" ]]; then
-        return 0
-    fi
-
-    local count
-    count="$(find "$BASE_MOUNT_DIR" -mindepth 1 -maxdepth 1 ! -name "$MANAGED_MARKER" 2>/dev/null | wc -l)"
-
-    if [[ "$count" -eq 0 ]]; then
-        echo "  Removing managed base dir: $BASE_MOUNT_DIR"
-        sudo rm -f "$BASE_MOUNT_DIR/$MANAGED_MARKER"
-        sudo rmdir "$BASE_MOUNT_DIR" 2>/dev/null || true
-    else
-        echo "  Base dir not empty, not removing: $BASE_MOUNT_DIR"
+unlock_tree() {
+    if (( TREE_LOCKED )); then
+        flock -u 9
+        exec 9<&-
+        TREE_LOCKED=0
     fi
 }
 
-prune_mount_dirs() {
-    local mp="$1"
-    local gw_dir
+root_controlled() {
+    local uid mode
+    read -r uid mode < <(stat -c '%u %a' -- "$1") || return 1
+    [[ $uid == 0 ]] && (( (8#$mode & 0022) == 0 ))
+}
 
-    gw_dir="$(dirname "$mp")"
+trusted_directory() {
+    [[ -d $1 && ! -L $1 ]] && root_controlled "$1"
+}
 
-    if mountpoint -q "$mp"; then
+trusted_receipt() {
+    [[ -f $1 && ! -L $1 ]] && root_controlled "$1"
+}
+
+prepare_directory() {
+    local dir=$1
+    if [[ ! -e $dir && ! -L $dir ]]; then
+        sudo mkdir -m 755 -- "$dir" || return 1
+        sudo touch -- "$dir/$MANAGED_MARKER" || return 1
+    fi
+    trusted_directory "$dir" || die "unsafe mount directory: $dir"
+}
+
+prune_managed_parent() {
+    local dir=$1 contents
+    [[ -f $dir/$MANAGED_MARKER ]] || return 0
+    trusted_receipt "$dir/$MANAGED_MARKER" || return 1
+    contents=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name "$MANAGED_MARKER" -print -quit) || return 1
+    [[ -z $contents ]] || return 0
+    sudo rm -- "$dir/$MANAGED_MARKER" && sudo rmdir -- "$dir"
+}
+
+prune_unmounted() {
+    local mp=$1 created=$2 gw=${1%/*}
+    if [[ $created == 1 && -d $mp ]]; then
+        # rmdir preserves files that appeared under the unmounted leaf.
+        sudo rmdir -- "$mp" || return 1
+    fi
+    prune_managed_parent "$gw" && prune_managed_parent "$BASE_MOUNT_DIR"
+}
+
+receipt_for() {
+    printf '%s/.rpi-share-mount.%s\n' "${1%/*}" "${1##*/}"
+}
+
+# A root-controlled receipt outside FUSE ties a recovery attempt to the
+# account, boot, mount ID, device and backend that created this mapping.
+disconnect_attempt() {
+    local mp=$1 expected=$2 token after file owner saved created
+    token=$(mount_token "$mp") || { echo "Cannot identify kernel mount at $mp" >&2; return 1; }
+    file=$(receipt_for "$mp")
+    if [[ ! -e $BASE_MOUNT_DIR && ! -L $BASE_MOUNT_DIR ]]; then [[ -z $token ]]; return; fi
+    trusted_directory "$BASE_MOUNT_DIR" || return 1
+    if [[ ! -e ${mp%/*} && ! -L ${mp%/*} ]]; then [[ -z $token ]]; return; fi
+    trusted_directory "${mp%/*}" || return 1
+
+    if (( PREPARING )) && [[ -n $expected && $expected == "$token" ]]; then
+        # The mount succeeded, but publishing this session's receipt failed.
+        owner=$UID
+        saved=$expected
+        created=$CREATED_LEAF
+    elif [[ ! -e $file && ! -L $file ]]; then
+        if [[ -n $token ]]; then
+            echo "Leaving untracked mount in place: $mp" >&2
+            [[ -z $expected ]]
+            return
+        fi
+        if (( REMOVE_DIRS )); then prune_unmounted "$mp" 0 || return 1; fi
         return 0
+    elif ! trusted_receipt "$file" || ! read -r owner saved created < "$file" ||
+       [[ ! $owner =~ ^[0-9]+$ || ! $created =~ ^[01]$ || -z $saved ]]; then
+        echo "Invalid rpi-share receipt: $file" >&2; return 1
     fi
-
-    if [[ -d "$mp" && -z "$(ls -A "$mp" 2>/dev/null)" ]]; then
-        sudo rmdir "$mp" 2>/dev/null || true
+    if [[ $owner != "$UID" ]]; then
+        echo "Leaving mapping belonging to another account: $mp" >&2
+        [[ -z $expected ]]
+        return
     fi
-
-    if [[ -d "$gw_dir" && -z "$(ls -A "$gw_dir" 2>/dev/null)" ]]; then
-        sudo rmdir "$gw_dir" 2>/dev/null || true
+    if [[ -n $expected && $saved != "$expected" || -n $token && $saved != "$token" ]]; then
+        echo "Mount identity changed; leaving mapping in place: $mp" >&2
+        return 1
     fi
-
-    prune_base_dir_if_managed
+    if [[ -n $token ]]; then
+        echo "Trying to disconnect network mapping: $mp"
+        case ${token##*/} in
+            fuse.sshfs) fusermount3 -u "$mp" || : ;;
+            cifs) sudo umount -- "$mp" || : ;;
+            *) echo "Unexpected filesystem at $mp" >&2; return 1 ;;
+        esac
+        after=$(mount_token "$mp") || { echo "Cannot verify disconnect: $mp" >&2; return 1; }
+        if [[ -n $after ]]; then
+            [[ $after == "$token" ]] || { echo "Mount identity changed: $mp" >&2; return 1; }
+            echo "Disconnect failed. Mapping is still mounted: $mp" >&2
+            return 2
+        fi
+        echo "  Disconnected."
+    fi
+    # A previous mount may have been unmounted manually. Another client
+    # could now be authenticating on the underlying leaf.
+    if [[ -d $mp ]]; then
+        exec 8<"$mp" || return 1
+        if ! flock -n 8; then
+            exec 8<&-
+            echo "Another session is preparing $mp" >&2
+            return 1
+        fi
+        exec 8<&-
+        if [[ $created == 1 ]]; then sudo rmdir -- "$mp" || return 1; fi
+    fi
+    sudo rm -f -- "$file" && prune_unmounted "$mp" 0
 }
 
 safe_unmount() {
-    local mp="$1"
-    local answer=""
-
-    if ! mountpoint -q "$mp"; then
-        prune_mount_dirs "$mp"
-        return 0
-    fi
-
-    while mountpoint -q "$mp"; do
-        echo
-        echo "Trying to disconnect network mapping:"
-        echo "  $mp"
-
-        # SSHFS (FUSE)
-        if command -v fusermount3 >/dev/null 2>&1; then
-            if timeout 5 fusermount3 -u "$mp" 2>/dev/null; then
-                echo "  Disconnected."
-                prune_mount_dirs "$mp"
-                return 0
-            fi
-        fi
-
-        # CIFS / general
-        if timeout 5 sudo umount "$mp"; then
-            echo "  Disconnected."
-            prune_mount_dirs "$mp"
-            return 0
-        fi
-
-        echo
-        echo "Cannot disconnect this network mapping because it is still in use:"
-        echo "  $mp"
-        echo
-        echo "Close all programs using it:"
-        echo "  - Nemo/Nautilus"
-        echo "  - terminals inside the mount"
-        echo "  - editors/viewers"
-        echo
-        echo "Press Enter to try again, or q to quit."
-        echo
-
-        read -rp "Retry? [Enter/q]: " answer
-
-        if [[ "$answer" =~ ^[Qq]$ ]]; then
-            echo
-            echo "Leaving mapping mounted:"
-            echo "  $mp"
-            echo
-            echo "Why:"
-            echo "  Forced disconnect (lazy/force) may freeze the system"
-            echo "  when GUI apps are using the share."
-            echo
-            echo "Try later:"
-            echo "  $PROGRAM --cleanup --remove-dirs"
-            echo
-            echo "If it still fails:"
-            echo "  1. Close all apps using the share"
-            echo "  2. cd ~"
-            echo "  3. Run cleanup again"
-            echo
-            echo "Last resort (RPi safe):"
-            echo "  reboot"
+    local mp=$1 expected=${2:-} rc answer
+    while :; do
+        lock_tree || return 1
+        rc=0
+        disconnect_attempt "$mp" "$expected" || rc=$?
+        unlock_tree
+        [[ $rc == 2 ]] || return "$rc"
+        echo "Close files, file manager windows and terminals using the share." >&2
+        if ! read -rp "Press Enter to retry, or q to leave it mounted: " answer || [[ -n $answer ]]; then
+            echo "Leaving mapping mounted. Retry with $PROGRAM --cleanup." >&2
             return 1
         fi
     done
-
-    prune_mount_dirs "$mp"
 }
 
 cleanup_all_known() {
-    echo "Cleanup all known rpi-share mappings:"
-    echo
-
-    while IFS=$'\t' read -r gw sh; do
-        safe_unmount "$(mountpoint_for "$gw" "$sh")" || true
-    done < <(
-        jq -r '.gateways | keys[]' "$CONFIG_FILE" | while read -r gw; do
-            jq -r '.shares | keys[]' "$CONFIG_FILE" | while read -r sh; do
-                printf "%s\t%s\n" "$gw" "$sh"
-            done
-        done
-    )
-
-    if [[ "$REMOVE_DIRS" -eq 1 ]]; then
-        echo
-        echo "Pruning directory tree..."
-
-        while IFS=$'\t' read -r gw sh; do
-            prune_mount_dirs "$(mountpoint_for "$gw" "$sh")"
-        done < <(
-            jq -r '.gateways | keys[]' "$CONFIG_FILE" | while read -r gw; do
-                jq -r '.shares | keys[]' "$CONFIG_FILE" | while read -r sh; do
-                    printf "%s\t%s\n" "$gw" "$sh"
-                done
-            done
-        )
-
-        prune_base_dir_if_managed
-    fi
-
-    echo
-    echo "Cleanup done."
+    local gw sh rc=0
+    # Keep stdin available for busy-mount retries.
+    while IFS=$'\t' read -r -u 3 gw sh; do
+        safe_unmount "$(mountpoint_for "$gw" "$sh")" || rc=1
+    done 3< <(jq -r '. as $c | (.gateways | keys[]) as $g | ($c.shares | keys[]) as $s | [$g,$s] | @tsv' "$CONFIG_FILE")
+    return "$rc"
 }
 
 cleanup_current_session() {
-    set +e
-
-    if [[ "$MOUNTED_BY_THIS_SCRIPT" -eq 1 && -n "$TARGET_MP" ]]; then
-        echo
-        echo "Disconnecting current mapping:"
-        echo "  $TARGET_MP"
-        safe_unmount "$TARGET_MP" || true
-    elif [[ -n "$TARGET_MP" && "$REMOVE_DIRS" -eq 1 ]]; then
-        prune_mount_dirs "$TARGET_MP"
+    local rc=$? token
+    trap - EXIT
+    trap '' INT TERM
+    if [[ -n $RECEIPT_TMP ]]; then sudo rm -f -- "$RECEIPT_TMP"; fi
+    if [[ -n $SESSION_TOKEN ]]; then
+        exec 8<&-
+        safe_unmount "$TARGET_MP" "$SESSION_TOKEN" || rc=1
+    elif (( PREPARING )); then
+        if lock_tree && token=$(mount_token "$TARGET_MP") && [[ -z $token ]]; then
+            prune_unmounted "$TARGET_MP" "$CREATED_LEAF" || rc=1
+        else
+            echo "Cannot verify an empty mountpoint; leaving $TARGET_MP intact." >&2
+            rc=1
+        fi
     fi
-
-    if [[ -n "${CRED_FILE:-}" && -f "$CRED_FILE" ]]; then
-        shred -u "$CRED_FILE" 2>/dev/null || rm -f "$CRED_FILE"
-    fi
+    unlock_tree
+    if [[ -n $CRED_FILE ]]; then shred -u "$CRED_FILE" 2>/dev/null || rm -f "$CRED_FILE"; fi
+    if [[ -n $MOUNT_ERRORS ]]; then rm -f -- "$MOUNT_ERRORS"; fi
+    exit "$rc"
 }
 
 
@@ -832,11 +873,18 @@ mount_sshfs() {
     echo "If SSH keys are configured, no password is needed."
     echo
 
-    local err_file
-    err_file="$(mktemp)"
+    read -r SSHFS_NAME < /proc/sys/kernel/random/uuid
+    SSHFS_NAME=rpi-share-$SSHFS_NAME
+    MOUNT_ERRORS="$(mktemp)"
+    # Keep the SSH transport in the foreground job during authentication.
+    # After sshfs daemonizes, terminal Ctrl+C belongs to the client again.
+    local monitored=0 rc=0
+    if [[ -t 0 && $- != *m* ]]; then set -m; monitored=1; fi
 
-    if ! sshfs "$remote" "$TARGET_MP" \
-        -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 2>"$err_file"; then
+    sshfs "$remote" "$TARGET_MP" \
+        -o reconnect,ServerAliveInterval=15,ServerAliveCountMax=3 -o "fsname=$SSHFS_NAME" 8<&- 2>"$MOUNT_ERRORS" || rc=$?
+    if (( monitored )); then set +m; fi
+    if (( rc )); then
         echo
         echo "Mount failed."
         echo
@@ -854,14 +902,14 @@ mount_sshfs() {
         if [[ "$DEBUG" -eq 1 ]]; then
             echo
             echo "Raw sshfs error:"
-            sed 's/^/  /' "$err_file"
+            sed 's/^/  /' "$MOUNT_ERRORS"
         fi
-        rm -f "$err_file"
+        rm -f "$MOUNT_ERRORS"
         return 1
     fi
 
-    rm -f "$err_file"
-    MOUNTED_BY_THIS_SCRIPT=1
+    rm -f "$MOUNT_ERRORS"
+    MOUNT_ERRORS=""
 }
 
 mount_cifs() {
@@ -913,7 +961,6 @@ EOF
     unset password
     shred -u "$CRED_FILE" 2>/dev/null || rm -f "$CRED_FILE"
     CRED_FILE=""
-    MOUNTED_BY_THIS_SCRIPT=1
 }
 
 mount_mapping() {
@@ -933,43 +980,75 @@ mount_mapping() {
 
     echo "Preparing mountpoint:"
     echo "  $TARGET_MP"
-    ensure_base_dir
-    sudo mkdir -p "$TARGET_MP"
-    case "$mount_type" in
-        sshfs)
-            sudo chown "$USER:$USER" "$TARGET_MP"
-            chmod 700 "$TARGET_MP"
-            ;;
-        cifs)
-            sudo chown root:root "$TARGET_MP"
-            sudo chmod 755 "$TARGET_MP"
-            ;;
-    esac
-
-    echo
-    echo "Checking existing same mapping:"
-    if mountpoint -q "$TARGET_MP"; then
-        echo "  Existing same mapping found."
-        echo "  It will be unmounted before remounting."
-        safe_unmount "$TARGET_MP" || die "cannot unmount existing mapping; it may be busy"
-        ensure_base_dir
-        sudo mkdir -p "$TARGET_MP"
+    if [[ $mount_type == sshfs ]]; then need_cmd fusermount3; fi
+    local gw_dir=${TARGET_MP%/*} token receipt previous_uid previous_token previous_created
+    local expected_fs=$mount_type interrupted=0
+    [[ $mount_type != sshfs ]] || expected_fs=fuse.sshfs
+    lock_tree || die "cannot lock mount directory"
+    token=$(mount_token "$TARGET_MP") || die "cannot identify existing mount"
+    [[ -z $token ]] || die "mapping already mounted; close its session or run $PROGRAM --cleanup first"
+    prepare_directory "$BASE_MOUNT_DIR"
+    prepare_directory "$gw_dir"
+    receipt=$(receipt_for "$TARGET_MP")
+    if [[ -e $receipt || -L $receipt ]]; then
+        trusted_receipt "$receipt" || die "unsafe mount receipt: $receipt"
+        # Reuse an empty leaf left after an external normal unmount or reboot.
+        read -r previous_uid previous_token previous_created < "$receipt" || die "invalid mount receipt"
+        [[ $previous_uid == "$UID" && -n $previous_token && $previous_created =~ ^[01]$ ]] ||
+            die "mount directory is reserved by another account or has an invalid receipt"
+        CREATED_LEAF=$previous_created
+    fi
+    if [[ ! -e $TARGET_MP && ! -L $TARGET_MP ]]; then
+        sudo mkdir -m 755 -- "$TARGET_MP"
+        CREATED_LEAF=1
+        PREPARING=1
+        if [[ $mount_type == sshfs ]]; then
+            sudo chmod 700 -- "$TARGET_MP"
+            sudo chown "$UID:$(id -g)" -- "$TARGET_MP"
+        fi
     else
-        echo "  No existing same mapping."
+        local expected_uid=0 contents
+        [[ $mount_type != sshfs ]] || expected_uid=$UID
+        [[ -d $TARGET_MP && ! -L $TARGET_MP && $(stat -c %u -- "$TARGET_MP") == "$expected_uid" ]] ||
+            die "refusing to use another account's mount directory: $TARGET_MP"
+        contents=$(find "$TARGET_MP" -mindepth 1 -maxdepth 1 -print -quit)
+        [[ -z $contents ]] || die "mount directory contains files: $TARGET_MP"
     fi
 
-    case "$mount_type" in
-        sshfs)
-            mount_sshfs "$gw" "$sh"
-            ;;
-        cifs)
-            mount_cifs "$gw" "$sh"
-            ;;
-        *)
-            die "unsupported mount type: $mount_type"
-            ;;
-    esac
+    # Reserve just the underlying leaf while SSH or CIFS authenticates. An
+    # open directory FD refers to that inode even after it is covered by FUSE.
+    exec 8<"$TARGET_MP"
+    flock -n 8 || die "another session is already preparing $TARGET_MP"
+    PREPARING=1
+    unlock_tree
 
+    # Defer exit across successful mount and receipt registration. During
+    # the subsequent interactive wait both Enter and INT use only EXIT.
+    trap 'interrupted=1' INT TERM
+    case "$mount_type" in
+        sshfs) mount_sshfs "$gw" "$sh" ;;
+        cifs) mount_cifs "$gw" "$sh" ;;
+    esac
+    lock_tree || die "cannot lock mount directory"
+    token=$(mount_token "$TARGET_MP") || die "cannot identify the new mount"
+    [[ -n $token && ${token##*/} == "$expected_fs" ]] || die "kernel did not confirm the requested mount"
+    if [[ $mount_type == sshfs && $token != */"$SSHFS_NAME"/fuse.sshfs ]]; then
+        die "mount source changed during registration: $TARGET_MP"
+    fi
+    SESSION_TOKEN=$token
+    # Rename within the root-controlled directory to publish a complete
+    # receipt. The final path is never opened for writing through sudo.
+    RECEIPT_TMP=$(sudo mktemp -- "$gw_dir/.rpi-share-register.XXXXXXXX")
+    printf '%s %s %s\n' "$UID" "$token" "$CREATED_LEAF" | sudo tee -- "$RECEIPT_TMP" >/dev/null
+    sudo chmod 644 -- "$RECEIPT_TMP"
+    sudo mv -T -- "$RECEIPT_TMP" "$receipt"
+    RECEIPT_TMP=""
+    exec 8<&-
+    PREPARING=0
+    unlock_tree
+    trap 'exit 0' INT
+    trap 'exit 143' TERM
+    (( ! interrupted )) || return 0
     echo
     echo "Mounted successfully."
     echo
@@ -1095,7 +1174,7 @@ main() {
         exit 0
     fi
 
-    need_cmd mountpoint
+    need_cmd flock
     need_cmd mount
     need_cmd umount
     need_cmd sudo
@@ -1118,7 +1197,9 @@ main() {
 
     validate_selection "$GATEWAY" "$SHARE"
 
-    trap cleanup_current_session EXIT INT TERM
+    trap cleanup_current_session EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     mount_mapping "$GATEWAY" "$SHARE"
 }

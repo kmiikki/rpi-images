@@ -3,11 +3,9 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
-import grp
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import stat
 import subprocess
@@ -16,7 +14,8 @@ import tempfile
 from diagnostics import Log, redact
 from installation_state import ABSENT, UNKNOWN, atomic_write, now, sync_directory, tree_fingerprint
 from lab314_isolation import install_isolation, isolation_files
-from lab314_policy import conda_spec_name, native_conda_specs, policy, protect_graphics_versions, solved_spyder, spyder_requirement
+from lab314_policy import (check_cpu_plan, conda_spec_name, native_conda_specs, optional_spec, policy,
+                           prefer_stable_spyder, protect_graphics_versions, reject_downgrades, saved_packages, solved_spyder, spyder_requirement)
 import lifecycle
 import os_upgrade
 import preboot
@@ -287,18 +286,19 @@ def conda_command(host, command):
 
 
 def prefix_fingerprint(store, name):
-    root_group=not grp.getgrgid(0).gr_mem and not any(
-        item.pw_uid!=0 and item.pw_gid==0 for item in pwd.getpwall())
-    return tree_fingerprint(store.path(name),root_only_group=root_group,
+    return tree_fingerprint(store.path(name), boundary=store.root,
                             ignore_package_cache=name=='/opt/conda')
 
 
-def conda_plan(host, store, component, name, specs):
+def conda_plan(host, store, component, name, specs, *, fingerprint=None):
     prefix=checked_path(store,name)
     entry=store.data['paths'].get(name,{})
-    if not entry.get('tree') or entry.get('conflict') or not host.environment(prefix):
+    if not entry.get('tree') or (entry.get('conflict') and component!='lab314') or not host.environment(prefix):
         raise ValueError(f'{name}: expect a complete recorded Conda environment. Review or repair it separately.')
-    fingerprint=prefix_fingerprint(store,name)
+    if entry.get('conflict'):
+        print(f'{name}: checking package payloads independently of the historical whole-prefix removal receipt.')
+    if fingerprint is None:
+        fingerprint=prefix_fingerprint(store,name)
     saved=records(prefix)
     if not saved:
         raise ValueError(f'{name}: no Conda packages found.')
@@ -310,14 +310,25 @@ def conda_plan(host, store, component, name, specs):
         raise ValueError(f'{name} has pip-owned packages; review their constraints separately before Update All.')
     command=[base,'install','-p',prefix,'--override-channels','-c','conda-forge',
              '--update-all','--dry-run','--json']
-    plan=conda_command(host,[*command,*specs])
+    if component=='lab314' and 'spyder' in saved:
+        command.append('--no-shortcuts')
+    def propose(targets):
+        def solve(roots):
+            result=conda_command(host,[*command,*roots])
+            if component=='lab314':
+                reject_downgrades(transaction(result))
+            return result
+        if component=='lab314' and 'spyder' in saved:
+            return prefer_stable_spyder(targets,solve,lambda args:conda_command(host,[base,*args]),saved['spyder']['version'])
+        return solve(targets)
+    plan=propose(specs)
     changes=transaction(plan)
     removed=changes['UNLINK'].keys()-changes['LINK'].keys()
     if removed:
         # A new dependency layout can make an installed library unnecessary.
         # Keep such packages by first trying a solve with all installed roots.
         roots=sorted(saved.keys()-{conda_spec_name(spec) for spec in specs})
-        plan=conda_command(host,[*command,*roots,*specs])
+        plan=propose([*roots,*specs])
         changes=transaction(plan)
         removed=changes['UNLINK'].keys()-changes['LINK'].keys()
     print(f'\n{lifecycle.LABELS[component]} ({name})')
@@ -334,7 +345,14 @@ def conda_plan(host, store, component, name, specs):
     if removed:
         raise ValueError(f'{name}: Conda proposes removing packages without replacement: {", ".join(sorted(removed))}.')
     if component == 'lab314':
+        if 'spyder' in changes['LINK'] and 'spyder' not in saved:
+            raise ValueError('Update All would add Spyder to a prefix without an integrated IDE.')
         protect_graphics_versions(changes)
+        requests=set(saved_packages(store.data))
+        if missing:=requests-(saved.keys()|changes['LINK'].keys()):
+            raise ValueError(f'{name}: Conda omitted requested packages: {", ".join(sorted(missing))}')
+        if 'pytorch' in requests:
+            check_cpu_plan(plan,prefix)
     if any(item['name'] == 'spyder' for item in plan.get('actions', {}).get('LINK', [])):
         solved_spyder(plan)
     if not changes['LINK']:
@@ -346,6 +364,12 @@ def conda_plans(host,store,selected):
     targets=policy()['native']
     data=store.data
     result=[]
+    base_fingerprint = None
+    if selected.get('conda'):
+        # The base runtime solves all prefixes. Reuse this audit for its own plan.
+        base_fingerprint = prefix_fingerprint(store, '/opt/conda')
+    elif selected.get('lab314') or selected.get('hardware') or (selected.get('spyder') and data.get('ide_prefix')):
+        lifecycle.audit_conda_runtime(store)
     if selected.get('lab314'):
         lab=lifecycle.location(data,'lab314')
         prefix=store.path(lab)
@@ -354,16 +378,18 @@ def conda_plans(host,store,selected):
         missing=isolation_files(prefix)
         for path in missing:
             print(f'  ADD {path}')
+        has_ide=host.exists(prefix/'bin/spyder')
         integrated=selected.get('spyder') and not data.get('ide_prefix')
-        specs=native_conda_specs(with_spyder=integrated)
+        specs=native_conda_specs(with_spyder=has_ide)
+        current_cv=lifecycle.environment_versions(prefix).get('opencv','')
+        if current_cv.startswith('5.1.'):
+            specs=[s for s in specs if conda_spec_name(s)!='opencv']
+            specs.append(f"opencv[version='=={current_cv}',build='qt6*']")
+        specs.extend(optional_spec(name) for name in saved_packages(data))
         if integrated:
-            if not host.exists(prefix/'bin/spyder'):
+            if not has_ide:
                 raise ValueError('The selected integrated Spyder is missing; repair it before Update All.')
-        elif host.exists(prefix/'bin/spyder'):
-            version=lifecycle.environment_versions(prefix).get('spyder')
-            if version:
-                specs.append('spyder=='+version)
-        elif data.get('ide_prefix'):
+        elif not has_ide and data.get('ide_prefix'):
             specs[specs.index('spyder-kernels')]=spyder_requirement(prefix)
         result.append(conda_plan(host,store,'lab314',lab,specs))
     if selected.get('spyder') and data.get('ide_prefix'):
@@ -380,7 +406,8 @@ def conda_plans(host,store,selected):
         version=lifecycle.environment_versions(base).get('python','')
         if not re.fullmatch(r'\d+\.\d+\.\d+.*',version):
             raise ValueError('Unable to identify the Miniforge Python series.')
-        result.append(conda_plan(host,store,'conda','/opt/conda',['python=' + '.'.join(version.split('.')[:2])]))
+        result.append(conda_plan(host,store,'conda','/opt/conda',['python=' + '.'.join(version.split('.')[:2])],
+                                 fingerprint=base_fingerprint))
     return result
 
 
@@ -394,24 +421,36 @@ def package_file(prefix, name):
     return path
 
 
+def check_unlink_paths(prefix, record):
+    files=set(record.get('files',[]))
+    noarch={'site-packages/'+f.partition('/site-packages/')[2]: f for f in files if '/site-packages/' in f}
+    for entry in record.get('paths_data',{}).get('paths',[]):
+        if entry.get('path_type')!='hardlink':
+            continue
+        checksum=entry.get('sha256_in_prefix')
+        if not checksum and not entry.get('prefix_placeholder'):
+            checksum=entry.get('sha256')
+        relative=entry['_path']
+        if relative not in files and relative.startswith(('site-packages/','python-scripts/')):
+            suffix=relative.partition('/')[2]
+            mapped='bin/'+suffix if relative.startswith('python-scripts/') else noarch.get(relative,relative)
+            if mapped in files:
+                relative=mapped
+        path=package_file(prefix,relative)
+        if not checksum or not path.exists():
+            continue
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'Locally changed Conda file is preserved: {path}')
+        with path.open('rb') as stream:
+            if hashlib.file_digest(stream,'sha256').hexdigest()!=checksum:
+                raise ValueError(f'Locally changed Conda file is preserved: {path}')
+
+
 def check_conda_paths(prefix, cache, step):
     installed=records(prefix)
     package_files={name for item in installed.values() for name in item.get('files',[])}
     for name in step.transaction['UNLINK']:
-        for entry in installed[name].get('paths_data',{}).get('paths',[]):
-            if entry.get('path_type')!='hardlink':
-                continue
-            checksum=entry.get('sha256_in_prefix')
-            if not checksum and not entry.get('prefix_placeholder'):
-                checksum=entry.get('sha256')
-            path=package_file(prefix,entry['_path'])
-            if not checksum or not path.exists():
-                continue
-            if path.is_symlink() or not path.is_file():
-                raise ValueError(f'Locally changed Conda file is preserved: {path}')
-            with path.open('rb') as stream:
-                if hashlib.file_digest(stream,'sha256').hexdigest()!=checksum:
-                    raise ValueError(f'Locally changed Conda file is preserved: {path}')
+        check_unlink_paths(prefix,installed[name])
     for name,(version,build) in step.transaction['LINK'].items():
         paths=cache/f'{name}-{version}-{build}'/'info/paths.json'
         if not paths.is_file():
@@ -431,6 +470,8 @@ def verify_conda_transaction(host,store,step):
         raise ValueError(f'Environment changed after review: {step.name}')
     exact=[f'{name}={version}={build}' for name,(version,build) in sorted(step.transaction['LINK'].items())]
     command=[base,'install','-p',prefix,'--no-deps','--override-channels','-c','conda-forge',*exact]
+    if step.component=='lab314' and {'spyder','spyder-base'} & step.transaction['LINK'].keys():
+        command.append('--no-shortcuts')
     if exact:
         host.run([*command,'--download-only','-y'],capture=True)
         proposed=conda_command(host,[*command,'--offline','--dry-run','--json'])
@@ -449,7 +490,8 @@ def apply_conda(host,store,step,command):
         raise ValueError(f'Environment changed after review: {step.name}')
     entry=store.data['paths'][step.name]
     removal_receipt=store.inspect(step.name,True)
-    can_refresh_removal=removal_receipt.get('kind')=='tree' and removal_receipt==entry.get('installed')
+    can_refresh_removal=(not entry.get('conflict') and removal_receipt.get('kind')=='tree'
+                         and removal_receipt==entry.get('installed'))
     before=records(prefix)
     with store.stage(step.component):
         if step.transaction['LINK']:
@@ -546,6 +588,7 @@ def plan_id(store, apt, conda, files, terminal, imaging):
     facts={
         'installation':store.data.get('id'),
         'selection':store.data['selected'],
+        'lab314_packages':saved_packages(store.data),
         'apt':apt[3],
         'conda': [(step.name,step.source,step.transaction) for step in conda],
         'files': [(file.name,file.current,file.desired) for file in files],
@@ -562,6 +605,8 @@ def run(host,store,args):
     selected=store.data['selected']
     print('Update All ·',store.data.get('profile','saved installation'),flush=True)
     print('Installed selection:', ', '.join(name for name,present in selected.items() if present))
+    if selected.get('lab314') and (requests:=saved_packages(store.data)):
+        print('Requested optional scientific packages:', ', '.join(requests))
     print('Excluded optional components:', ', '.join(name for name,present in selected.items() if not present))
     with lifecycle.inspection(host):
         work=Path(host.env['TMPDIR'])

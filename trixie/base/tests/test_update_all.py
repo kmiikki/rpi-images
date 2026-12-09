@@ -81,13 +81,52 @@ class UpdateAllTests(unittest.TestCase):
 
     def test_update_all_requests_reporting_for_the_existing_native_prefix(self):
         (self.store.path('/opt/lab314')/'conda-meta').mkdir(parents=True)
+        self.store.path('/opt/conda').mkdir()
+        self.store.data['lab314_packages']=['pytorch','simplejson']
         self.host.native_lab314=lambda path: True
         self.host.exists=lambda path: True
         with patch.object(update,'conda_plan') as plan:
             update.conda_plans(self.host,self.store,{'lab314':True,'spyder':True})
         self.assertEqual(plan.call_args.args[2:4],('lab314','/opt/lab314'))
+        self.assertIn("pytorch[build='cpu_*']",plan.call_args.args[-1])
+        self.assertIn('simplejson',plan.call_args.args[-1])
         self.assertLessEqual({'reportlab','pypdf','jinja2','structlog','h5py','hdf5','pyserial','spyder>=6.1.8,<7'},set(plan.call_args.args[-1]))
         self.assertIn('python3-picamera2',update.required_apt({'hardware':True}))
+
+    def test_update_all_checks_base_before_any_solve_without_optional_requests(self):
+        with (patch.object(lifecycle, 'audit_conda_runtime', side_effect=ValueError('unsafe base')) as audit,
+              patch.object(update, 'conda_plan') as plan,
+              self.assertRaisesRegex(ValueError, 'unsafe base')):
+            update.conda_plans(self.host, self.store, {'spyder': True, 'lab314': True})
+        audit.assert_called_once_with(self.store)
+        plan.assert_not_called()
+
+    def test_update_all_reuses_base_fingerprint_for_base_plan(self):
+        self.store.path('/opt/conda').mkdir(parents=True)
+        fingerprint = {'kind': 'tree'}
+        with (patch.object(update, 'prefix_fingerprint', return_value=fingerprint) as audit,
+              patch.object(lifecycle, 'audit_conda_runtime') as extra,
+              patch.object(lifecycle, 'environment_versions', return_value={'python':'3.13.5'}),
+              patch.object(update, 'conda_plan') as plan):
+            update.conda_plans(self.host, self.store, {'conda': True})
+        audit.assert_called_once_with(self.store, '/opt/conda')
+        extra.assert_not_called()
+        self.assertIs(plan.call_args.kwargs['fingerprint'], fingerprint)
+
+    def test_scientific_update_does_not_restore_stale_whole_prefix_removal_authority(self):
+        prefix=self.store.path('/opt/lab314')
+        (prefix/'conda-meta').mkdir(parents=True)
+        for directory in (prefix.parent,prefix,prefix/'conda-meta'):
+            directory.chmod(0o755)
+        name='/opt/lab314'
+        self.store.data['paths'][name]={'tree':True,'conflict':'Historical drift','installed':{'kind':'tree'}}
+        self.host.environment=lambda target:True
+        result={'success':True,'actions':{}}
+        with (patch.object(update,'records',return_value={'python':{'name':'python','version':'3.14.10'}}),
+              patch.object(update,'conda_command',side_effect=[{},result]),redirect_stdout(io.StringIO())):
+            step=update.conda_plan(self.host,self.store,'lab314',name,['python=3.14'])
+        self.assertEqual(step.transaction,{'LINK':{},'UNLINK':{}})
+        self.assertEqual(self.store.data['paths'][name]['conflict'],'Historical drift')
 
     def test_apt_update_disables_system_hooks_and_keeps_lists_private(self):
         work=self.root/'apt'
@@ -121,13 +160,13 @@ class UpdateAllTests(unittest.TestCase):
         recipe.write_text('cache only')
         recipe.chmod(0o666)
         with self.assertRaises(ValueError):
-            tree_fingerprint(prefix)
-        tree_fingerprint(prefix,ignore_package_cache=True)
+            tree_fingerprint(prefix,boundary=self.root)
+        tree_fingerprint(prefix,boundary=self.root,ignore_package_cache=True)
         other=prefix/'installed'
         other.write_text('installed')
         other.chmod(0o666)
         with self.assertRaisesRegex(ValueError,'installed'):
-            tree_fingerprint(prefix,ignore_package_cache=True)
+            tree_fingerprint(prefix,boundary=self.root,ignore_package_cache=True)
 
     def test_update_all_plan_and_cancel_never_apply_or_write_receipt(self):
         args=SimpleNamespace(plan=True,expect_plan=None,yes=False)

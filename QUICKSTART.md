@@ -51,7 +51,7 @@ reuses the approved settings and checks the stored and active WLAN country.
 
 When Finnish or Swedish is selected and LXTerminal is the default terminal,
 setup configures zoom in with **Ctrl + +**, zoom out with **Ctrl + −**, and
-reset with **Ctrl + 0** for the desktop user. Run `lxterminal --no-remote`
+reset with **Ctrl + 0** for the primary, additional managed and new desktop accounts. Run `lxterminal --no-remote`
 to try the shortcuts in a separate window during the current login.
 
 Choose **GENERAL** for an independent installation, **HOME** for home settings,

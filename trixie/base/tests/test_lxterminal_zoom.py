@@ -77,6 +77,21 @@ class TerminalZoomTests(unittest.TestCase):
         self.assertEqual(zoom.configure(self.home,None,restore=True,tracked=True),'changed')
         self.assertFalse(self.path.exists())
 
+    def test_existing_account_without_a_file_inherits_package_preferences(self):
+        packaged=self.home/'defaults'
+        initial='[general]\nfontname=Monospace 14\nboldbright=true\n[shortcut]\nzoom_in_accel=old\n'
+        packaged.write_text(initial.rstrip('\n'))
+        with patch.object(zoom,'selected',return_value=True), patch.object(zoom,'PACKAGE_CONFIG',packaged):
+            self.assertEqual(zoom.configure(self.home,'fi'),'changed')
+            self.assertIn('fontname=Monospace 14',self.path.read_text())
+            self.assertIn('boldbright=true',self.path.read_text())
+            self.assertEqual(zoom.configure(self.home,'fi',restore=True,tracked=True),'changed')
+            self.assertFalse(self.path.exists())
+            zoom.configure(self.home,'fi')
+            self.path.write_text(self.path.read_text().replace('Monospace 14','Monospace 18'))
+            zoom.configure(self.home,'fi',restore=True,tracked=True)
+            self.assertEqual(self.path.read_text(),initial.replace('Monospace 14','Monospace 18'))
+
     def test_user_change_of_managed_value_or_markers_blocks_rewrite_and_reset(self):
         self.initial('[shortcut]\nzoom_reset_accel=original\n')
         with patch.object(zoom,'selected',return_value=True):

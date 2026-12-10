@@ -24,4 +24,3 @@ if [[ -x /opt/sci/bin-rpi/cam-imgcheck ]]; then
     conda activate "$prefix"
     /opt/sci/bin-rpi/cam-imgcheck --version
 fi
-echo 'GUI, interactive selectROI and the Spyder desktop require separate acceptance.'

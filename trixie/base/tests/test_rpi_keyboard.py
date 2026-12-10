@@ -59,6 +59,8 @@ class KeyboardTests(unittest.TestCase):
         self.sudo.touch(mode=0o755)
         self.labwc = self.root / 'labwc'
         self.greeter = self.root / 'greeter'
+        self.shared = self.root / 'labwc-environment'
+        self.skel = self.root / 'skel-environment'
         self.desktop = {name: self.root / name / '.config/labwc/environment' for name in ('kim', 'chem')}
         for path in self.desktop.values():
             path.parent.mkdir(parents=True)
@@ -66,6 +68,8 @@ class KeyboardTests(unittest.TestCase):
             keyboard, RULES=self.rules, SYSTEM=self.system, RASPI_CONFIG=self.backend,
             SUDO=self.sudo, LABWC=self.labwc, GREETER=self.greeter,
             LABWC_DEFAULT=self.root / 'labwc-default',
+            LABWC_SYSTEM=self.shared, LABWC_SKEL=self.skel, SYSTEM_ROOT=self.root,
+            SYSTEM_UID=os.geteuid(),
         ))
         self.euid = stack.enter_context(patch.object(keyboard.os, 'geteuid', return_value=1000))
         self.pwuid = stack.enter_context(patch.object(
@@ -218,6 +222,9 @@ class KeyboardTests(unittest.TestCase):
                         self.system.write_text('XKBLAYOUT=fi\n')
                         self.desktop[user].write_text('XKB_DEFAULT_LAYOUT=fi\n')
                         self.greeter.write_text('XKB_DEFAULT_LAYOUT=fi\n')
+                        self.shared.write_text('XKB_DEFAULT_LAYOUT=fi\n')
+                        self.shared.chmod(0o644)
+                        self.greeter.chmod(0o644)
 
                     self.run.side_effect = apply
                     with patch.dict(os.environ, {'SUDO_USER': user} if elevated else {}):
@@ -235,6 +242,49 @@ class KeyboardTests(unittest.TestCase):
         self.assertIn('already stored', self.invoke('us'))
         self.run.assert_not_called()
 
+    def test_equal_console_layout_reconciles_system_default_and_existing_skeleton(self):
+        self.labwc.touch()
+        self.euid.return_value=0
+        self.shared.write_text('# desktop\nOTHER=keep\nXKB_DEFAULT_LAYOUT=gb # choice\nXKB_DEFAULT_LAYOUT=de\n')
+        self.skel.write_text('GTK_THEME=example\nXKB_DEFAULT_LAYOUT=gb\n')
+        for path in (self.shared,self.skel):
+            path.chmod(0o644)
+        before=self.shared.read_bytes()
+        self.assertEqual(len(keyboard.sync_desktop(preview=True)),2)
+        self.assertEqual(self.shared.read_bytes(),before)
+        self.invoke('us')
+        self.run.assert_not_called()
+        self.assertIn('OTHER=keep\n# choice\nXKB_DEFAULT_LAYOUT=us',self.shared.read_text())
+        self.assertEqual(self.shared.read_text().count('XKB_DEFAULT_LAYOUT='),1)
+        self.assertIn('GTK_THEME=example\nXKB_DEFAULT_LAYOUT=us',self.skel.read_text())
+        first=self.shared.stat()
+        self.assertFalse(keyboard.sync_desktop())
+        self.assertEqual(self.shared.stat().st_ino,first.st_ino)
+
+    def test_personal_override_and_new_user_without_override(self):
+        self.labwc.touch()
+        self.assertFalse(keyboard.sync_desktop(personal=True))
+        target=self.desktop['kim']
+        self.assertFalse(target.exists())
+        target.write_text('GTK_THEME=custom\nXKB_DEFAULT_LAYOUT=gb\nXKB_DEFAULT_OPTIONS=compose:ralt\n')
+        self.system.write_text('XKBLAYOUT=fi\nXKBOPTIONS=""\n')
+        self.assertTrue(keyboard.sync_desktop(personal=True))
+        self.assertEqual(target.read_text(),'GTK_THEME=custom\nXKB_DEFAULT_LAYOUT=fi\nXKB_DEFAULT_OPTIONS=compose:ralt\n')
+
+    def test_dropin_only_user_and_conflicting_administrator_override(self):
+        self.labwc.touch()
+        target=self.desktop['kim']
+        extra=target.with_name('environment.d')
+        extra.mkdir()
+        theme=extra/'theme.env'
+        theme.write_text('GTK_THEME=custom\n')
+        keyboard.sync_desktop(personal=True)
+        self.assertIn('XKB_DEFAULT_LAYOUT=us',target.read_text())
+        self.assertEqual(theme.read_text(),'GTK_THEME=custom\n')
+        theme.write_text('XKB_DEFAULT_LAYOUT=gb\n')
+        with self.assertRaisesRegex(ValueError,'Conflicting keyboard layout'):
+            keyboard.sync_desktop(personal=True)
+
     def test_missing_sudo_denial_and_no_op_backend_report_errors(self):
         self.sudo.unlink()
         with self.assertRaisesRegex(ValueError, 'requires sudo'):
@@ -250,6 +300,7 @@ class KeyboardTests(unittest.TestCase):
 
     def test_reporting_success_requires_persisted_desktop_layout(self):
         self.labwc.touch()
+        self.desktop['kim'].write_text('XKB_DEFAULT_LAYOUT=gb\n')
         self.run.side_effect = lambda *args, **kwargs: self.system.write_text('XKBLAYOUT=fi\n')
         with self.assertRaisesRegex(ValueError, 'labwc configuration'):
             self.invoke('fi')

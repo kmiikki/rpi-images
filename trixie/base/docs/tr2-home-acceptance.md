@@ -1,4 +1,4 @@
-# Raspberry Pi 5 HOME acceptance on tr2
+# Raspberry Pi 5 HOME acceptance
 
 On 25 November 2026, the operator completed a clean interactive HOME
 installation over Ethernet SSH on a Raspberry Pi 5 with 8 GB RAM, a 64 GB
@@ -158,3 +158,38 @@ Paths are relative to `trixie/base/`. The project README, changelog and
 | RPi05–06 | `install/lab314_selection.py`, `install/lab314_policy.py`, `install/update_lab314.py`, `install/check_lab314.py`, `install/create_lab314_env.sh`, `install/lifecycle.py`, `install/setup_rpi.py`, `install/update_all.py`, `tests/test_lab314_rolling.py`, `tests/test_rpi_lifecycle.py`, `tests/test_update_all.py`, `tests/spyder_gui_acceptance.py`, `docs/lab314-maintenance.md` |
 | RPi07 | `install/journal_policy.py`, `install/lifecycle.py`, `install/setup_rpi.py`, `tests/test_journal_policy.py`, `tests/fixtures/installation-plans-v1.json`, `docs/unified-setup.md` |
 | RPi08 | `docs/spyder-lab314.md` documents the visible upstream warning. |
+
+## 10 December 2026 · installer 1.0.3
+
+The two test cards share one Raspberry Pi 5. The tr1 card retained an interrupted
+first HOME installation. The tr2 card contains an established HOME installation.
+Their SSH host keys belong to their respective OS installations.
+
+| Test | Result |
+|---|---|
+| tr1, before continuing HOME | **PASS.** Calc recovered with one system registry replacement. The complete package inventory remained identical during repair. A second repair preserved the registry inode and modification time. [Package snapshots, controlled failure and recovery](libreoffice-regression.md) |
+| tr1, office desktop after installing Voikko | **PASS.** The primary user's seat0 Wayland session showed working Calc and Writer menu entries and windows. Both reopened saved test documents. The GTK3 plugin, English UI and Finnish Voikko spelling were verified. An additional synthetic user passed these checks in a separate labwc session. |
+| tr1, keyboard and terminal | **PASS.** Finnish keycodes produced åäö, shifted letters and AltGr symbols in a GTK entry. A new locked test account inherited the terminal shortcuts. After introducing a conflicting GB user layout, provisioning restored Finnish, preserved the test font and background colour and was idempotent. At fixed window size, LXTerminal's 38 × 158 grid changed to 36 × 140 after zooming in and 47 × 180 after zooming out, then returned to 38 × 158 with Ctrl+0. |
+| tr1, scientific environment | **PASS.** Python 3.14.10, Spyder 6.1.9 with spyder-kernels 3.1.7, OpenCV 5.1.0 with Qt6, HDF5/netCDF4 read/write (HDF5 1.14.6), compressed HDF5 append and offline PDF/HTML reporting passed in lab314. Hardware Python 3.13.18 used the system OpenCV 4.10.0, Picamera2 and pyserial 3.5. |
+| tr1, HOME continuation | **PASS.** All 13 installation stages completed with the saved choices, including hardware Python, Wolfram, WLAN, persistent logging and the selected share configuration. This invocation took 00:17:39. The completion output identified the installed standalone QtWebEngine build limitation and recommended a reboot. |
+| tr1, repeat installation and graphical login | **PASS.** A repeat HOME run completed all 13 stages in 00:01:16. A real logout and login on the same boot started a new Wayland session. Finnish letters, punctuation and AltGr symbols reached the GTK test field. Zoom in, zoom out and reset produced the same terminal grid sizes as before logout. |
+| tr1, reboot | **PASS.** The Pi booted the stock 6.18.65+rpt-rpi-v8 kernel with 4096-byte pages. The ordinary user's new Wayland session passed the 15-character Finnish keyboard test. Visible Calc and Writer windows saved and reopened the ODS and ODT samples with GTK3, an English interface and working Finnish Voikko. The management menu's full verification passed in 00:01:11, including the two Python environments, rpi-share and Wolfram. |
+| tr2, existing HOME baseline | **PASS.** Before the update, the primary account's graphical Calc and Writer showed their windows, saved and reopened both documents, loaded GTK3, used an English UI and passed Finnish Voikko. The existing terminal shortcuts also passed the real-window grid test. |
+| tr2, complete Update All preview | **FAIL** after 00:05:36. The rolling solver proposed 117 package changes in lab314, 57 in the hardware prefix and 45 in base Conda. The integrity check found a locally changed `_sysconfigdata__linux_aarch64-linux-gnu.cpython-314.pyc` in base Conda and stopped before issuing a plan ID. Application of the full transaction was **DEFERRED**. The OS-only update and normal installer reconciliation are separate supported operations. |
+| tr2, OS-only update | **PASS.** APT upgraded the 44 reviewed Raspberry Pi OS and Debian packages with no additions or removals. LibreOffice packages stayed at the tested versions. Calc saved and read an ODS as the primary user before the installer requested a reboot. The invocation took 00:01:27. |
+| tr2, HOME reconciliation | **PASS.** After reboot, normal setup completed 14 stages in 00:01:34. The original HOME choices retained the existing accounts and scientific environments. The saved share selection had no catalog, which the installer reported as deferred. The primary user's LibreOffice, LXTerminal and personal labwc settings survived the update. |
+| tr2, primary and additional desktops | **PASS.** Both accounts saved and reopened graphical Calc and Writer documents with GTK3, an English UI and Finnish Voikko. Both passed Finnish letter/symbol input and zoom in/out/reset. The primary user's LXTerminal and labwc files kept their content, ownership, permissions, inode and modification time. The additional account's first LXTerminal file inherited the package defaults and was owned by the account with mode 0600. It inherited the shared labwc layout without a personal override. |
+| tr2, repeat HOME run | **PASS.** The next invocation finished in 00:00:56 with zero dpkg changes. All 590 lab314, 180 hardware and 117 base Conda version/build pairs and all 14 tracked user/system settings matched the preceding run. |
+| tr2, functional checks after reconciliation | **PASS.** Calc 26.8.3.1 round-tripped CSV through ODS. CPU PyTorch 2.15.0 gradient calculation, HDF5 1.14.6 and netCDF4 read/write, OpenCV 5.1 Qt6 and Spyder 6.1.9 passed. The separate Python 3.13.18 environment detected the IMX708 camera. SSH, journal, I²C/SPI and SSHFS prerequisites were present. The primary user's running Wayland seat passed the 15-character Finnish input test. A live network share connection was **NOT TESTED**. |
+| Workstation and Pi regressions | **PASS.** Niobium ran 528 tests, with 526 passing and two skipped. The root-owned inode case passed separately on tr1. The native ARM64 16 KiB test was **NOT TESTED** on these 4 KiB systems. |
+| Complete second clean installation | **NOT TESTED.** The tr1 card was already upgraded and rebooted by the operator. No additional disposable image or medium was supplied. Both assigned cards were preserved. |
+
+Keyboard input used the running seat's XKB keymap and a synthetic GTK text field.
+The terminal test loaded the account's keyboard shortcuts into a separate labwc
+session and measured a real LXTerminal window. After reboot, zoom in, zoom out
+and reset again reproduced the three grid sizes. No physical keystrokes or
+personal documents were required for these checks.
+
+An intermediate workstation run timed out during the SSHFS transport-loss
+fixture and rejected a temporary directory in the scientific app reinstall
+fixture. Both passed in two subsequent full runs. The final run took 11.8 s.

@@ -33,6 +33,7 @@ if [[ -d "$ENV_PREFIX" ]]; then
     exit 1
 fi
 
+echo "Resolving and installing hardware Python packages in $ENV_PREFIX ..."
 sudo "$CONDA_BIN" create -y -p "$ENV_PREFIX" \
     "python=$PY_MINOR" \
     pip \

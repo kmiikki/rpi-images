@@ -103,7 +103,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -211,7 +211,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -317,7 +317,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -423,7 +423,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -529,7 +529,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -635,7 +635,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -727,7 +727,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -819,7 +819,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -915,7 +915,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   },
@@ -1011,7 +1011,7 @@
       ],
       [
         "verification",
-        "VERIFY selected components and report deferred GUI/hardware/network acceptance"
+        "Verify the selected software and system settings"
       ]
     ]
   }

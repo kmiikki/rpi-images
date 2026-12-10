@@ -15,9 +15,9 @@ previews and options.
 On Raspberry Pi 5, setup offers the stock 4 KiB kernel for Spyder's formatted
 Help. Boot changes need approval and a reboot. The same install command resumes
 setup after reboot and reconciles managed settings on future runs.
-On the tr3 test system, Spyder formatted Help worked with 4 KiB pages while a
-standalone WebEngine diagnostic failed. Use Plain Text Help or an external
-browser if an embedded view is blank.
+The standalone renderer in Conda QtWebEngine 5.15.15 build `h6406779_4` can
+fail with the default sandbox. Use Plain Text Help or an external browser if an
+embedded view is blank.
 [Kernel compatibility and rollback](docs/unified-setup.md#raspberry-pi-5-kernel-compatibility)
 For a prepared card moving between Pi 4 and Pi 5 Model B, use
 [`adapt-rpi-model.sh`](docs/unified-setup.md#moving-an-installation-card-between-raspberry-pi-4-and-5).

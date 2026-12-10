@@ -31,16 +31,14 @@ An X11 authorization error or “could not connect to display” means the
 process could not connect to the desktop display. The xcb plugin can be
 installed and still encounter this error. Launch from a terminal opened on
 the local desktop with the logged-in user account. If setup ran during this
-session, sign out and back in. Complete a pending system reboot before visual
-acceptance. The launcher checks the X11 connection with the current credentials.
-In the 8 December lab run a reboot restored access. The earlier session and
-authorization state were unavailable for retrospective diagnosis.
+session, sign out and back in. Complete a pending system reboot. The launcher
+checks the X11 connection with the current credentials.
 
 ## Formatted Help and camera work
 
 On Raspberry Pi 5, the stock 4 KiB kernel addresses a page-size problem in
-Spyder's formatted Help. On tr3, formatted Help displayed documentation and
-executed JavaScript with 4 KiB pages. A standalone test of the Conda
+Spyder's formatted Help. With 4 KiB pages, formatted Help displayed
+documentation and executed JavaScript. A standalone test of the Conda
 QtWebEngine 5.15.15 renderer hit a separate sandbox error. The installed Spyder
 starts its embedded viewer with an upstream sandbox override. Use an external
 browser for untrusted web content. If the Help pane
@@ -172,8 +170,8 @@ The lab observed the warning alongside working Spyder. Keep it visible.
 When a future Cryptography release removes a DSA interface still used by
 AsyncSSH, repeat the import and kernel tests with the compatible package set.
 
-The diagnostic labels its result **Isolated** and leaves normal desktop
-acceptance pending. It uses a temporary Spyder profile. It tests actual Qt platform
+The diagnostic labels its result **Isolated** and uses a temporary Spyder
+profile. It tests actual Qt platform
 initialization and local HTML rendering in separate processes, then drives
 Spyder's own IPython Console, Variable Explorer and Plots panes. The private
 diagnostic directory contains process status, stderr, and console state changes.

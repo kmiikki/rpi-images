@@ -17,12 +17,14 @@ case "$ARCH" in
 esac
 
 MINIFORGE_URL="https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-${MINIFORGE_ARCH}.sh"
-INSTALLER="/tmp/Miniforge3-Linux-${MINIFORGE_ARCH}.sh"
 CONDA_ROOT="/opt/conda"
 
 if [[ ! -x "$CONDA_ROOT/bin/conda" ]]; then
-    wget -O "$INSTALLER" "$MINIFORGE_URL"
-    chmod +x "$INSTALLER"
+    INSTALLER=$(mktemp /tmp/rpi-miniforge.XXXXXXXX.sh)
+    trap 'rm -f -- "$INSTALLER"' EXIT
+    echo "Downloading Miniforge for ${MINIFORGE_ARCH} ..."
+    wget --no-verbose --show-progress --progress=dot:giga -O "$INSTALLER" "$MINIFORGE_URL"
+    echo "Installing Miniforge in $CONDA_ROOT ..."
     sudo bash "$INSTALLER" -b -p "$CONDA_ROOT"
 fi
 

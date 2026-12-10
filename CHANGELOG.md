@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.3 · Raspberry Pi OS Trixie · 2026-12-10
+
+- **RPi11** Check Calc after the OS upgrade and during system provisioning. Recover the verified unmodified image registry that aborts the updated LibreOffice executable. Preserve the old system file and verify the replacement with an isolated Calc document. Add targeted LibreOffice repair and verification to maintenance.
+- **RPi09–10** Report the standalone QtWebEngine limitation for the affected installed build. Show installation stages, package resolution and elapsed time for the current invocation. Keep developer acceptance instructions in the test documentation.
+- **RPi12–13** Apply the selected keyboard layout consistently in the desktop and console. Provision LXTerminal zoom shortcuts for supported desktop accounts and preserve unrelated terminal preferences.
+
 ## v1.0.2 · Raspberry Pi OS Trixie · 2026-12-09
 
 - Disconnect installer-managed SSHFS mappings through the same verified normal unmount on Enter and Ctrl+C. Busy mappings support retry.

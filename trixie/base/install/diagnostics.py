@@ -22,6 +22,24 @@ def redact(value):
     return SECRET.sub(r'\1[redacted]', URL_CONDA_TOKEN.sub(r'\1[redacted]', URL_AUTH.sub(r'\1[redacted]@', str(value))))
 
 
+def apt_progress(line, counts):
+    """Condense known repetitive dpkg messages. All other output remains visible."""
+    if re.fullmatch(r'Selecting previously unselected package [\w.+:-]+\.|Preparing to unpack .+\.deb \.\.\.',line):
+        return None
+    phase = re.match(r'^(Unpacking|Setting up) ([\w.+:-]+) \(',line)
+    if phase:
+        key, package = phase.groups()
+        counts[key] = counts.get(key,0) + 1
+        if counts[key] == 1 or counts[key] % 10 == 0:
+            return f'{key} package {counts[key]}: {package}'
+        return None
+    return line
+
+
+def import_origin(line):
+    return re.match(r'^IMPORT [\w.]+: /',line) is not None
+
+
 class CommandFailure(subprocess.CalledProcessError):
     def __init__(self, code, command, tail, log):
         super().__init__(code, command)
@@ -57,7 +75,10 @@ class Log:
 
     def run(self, command, env, capture=False, **kwargs):
         command = [str(item) for item in command]
-        if Path(command[0]).name in ('apt','apt-get'):
+        apt = Path(command[0]).name in ('apt','apt-get')
+        compact = apt and not capture and bool({'install','full-upgrade'} & set(command)) and '--simulate' not in command
+        counts = {}
+        if apt:
             command[1:1] = ['-o','Dpkg::Use-Pty=0','-o','Dpkg::Progress-Fancy=0']
         safe = [redact(item) for item in command]
         self.note(f'[{self.stage}] $ {shlex.join(safe)}')
@@ -86,6 +107,12 @@ class Log:
                         if capture:
                             captured.append(clean+'\n')
                         else:
+                            if import_origin(clean):
+                                continue
+                            if compact:
+                                clean=apt_progress(clean,counts)
+                                if clean is None:
+                                    continue
                             end='\n'
                             if sys.stdout.isatty():
                                 flags=termios.tcgetattr(sys.stdout.fileno())[1]

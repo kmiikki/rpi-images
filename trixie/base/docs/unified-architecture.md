@@ -16,8 +16,24 @@ Pi 5 Model B, setup runs preboot before asking for the profile. A first-install
 APT upgrade can run before the same manual reboot. Setup verifies the hardware
 interfaces on the next invocation and reuses a completed upgrade.
 The keyboard menu uses the same installed XKB registry as `rpi-keyboard`.
+The shared labwc environment takes the model, layout, variant and options
+from `/etc/default/keyboard`. Setup reconciles the shared file even when it
+reuses a saved layout. It updates existing personal labwc overrides as the
+owning account and uses the system default for accounts without one. Update
+All includes these edits in the reviewed plan. Locale policy remains separate.
 Plan mode previews both stages without writes. Apply requires Raspberry Pi 4/5,
 Trixie and ARM64.
+
+FI/SE zoom bindings are reconciled as each managed desktop account with
+`runuser`. A separate receipt records the account name, UID and home for
+restoration. The standard account skeleton supplies the same three bindings
+to new accounts and preserves LXTerminal's installed desktop defaults.
+Update All uses the saved accounts and inspects existing bindings before
+applying changes. The GUI development test in
+`tests/lxterminal_gui_acceptance.py` opens a native terminal in an isolated
+labwc session, reuses the seat's actual XKB map and measures terminal cells
+after each Control shortcut. It can also run the LibreOffice GUI check in
+that session.
 
 GENERAL, HOME and AALTO share this one implementation. AALTO retains the existing
 CHEM deployment's primary account default and required maintenance account.
@@ -48,6 +64,7 @@ preferences are separate from runtime rpi-share catalogs.
 | Profile NTP/SSH configuration | `pre_profile.sh`; standalone `pre_home.sh`/`pre_aalto.sh` |
 | Persistent default journal and current-boot disk check | `journal_policy.py`, lifecycle-managed journald drop-in |
 | First-install OS upgrade and later reviewed updates | `os_upgrade.py`, existing Trixie APT repositories |
+| Post-APT Calc verification and recovery of the original Full image registry | `libreoffice_health.py`, private user profile and the installed libreoffice-common package manifest |
 | Scientific OS dependencies | `install_rpi_base.sh`, existing APT package lists |
 | Conda bootstrap | `install_conda_base.sh` |
 | Python 3.14.x scientific installation/maintenance | `create_lab314_env.sh`, existing policy/updater/checker |
@@ -69,6 +86,18 @@ are reported without a claim of transactional rollback. The maintenance menu
 reuses these component scripts and reads the private installation journal for
 ownership, drift, diagnostic logs and interrupted stages. Reset reverses only
 changes whose originals and installed state the journal can establish.
+
+The unified entry point times one invocation with a monotonic clock, including
+its selected maintenance action and child processes. Each resumed invocation
+starts a new timer. The apply loop numbers the stages in the resolved plan.
+APT and Conda announce package resolution and installation before long calls.
+Update All identifies each environment it checks and each group of files it
+deploys. Package reviews still show the changes that require approval.
+
+Normal output reports completed checks, actual failures, deferred work, reboot
+instructions and restrictions relevant to the installed hardware or package
+build. The private command log retains diagnostic details. Physical acceptance
+matrices and historical test hostnames belong in development reports.
 
 ## Identity and password lifecycle
 

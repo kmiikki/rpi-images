@@ -2,13 +2,16 @@
 """List, inspect, or select an installed XKB keyboard layout on Raspberry Pi OS."""
 
 import argparse
+import hashlib
 import locale
 import os
 from pathlib import Path
 import pwd
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 RULES = Path('/usr/share/X11/xkb/rules')
@@ -18,6 +21,10 @@ SUDO = Path('/usr/bin/sudo')
 LABWC = Path('/usr/bin/labwc')
 GREETER = Path('/etc/xdg/labwc-greeter/environment')
 LABWC_DEFAULT = Path('/usr/share/labwc/environment')
+LABWC_SYSTEM = Path('/etc/xdg/labwc/environment')
+LABWC_SKEL = Path('/etc/skel/.config/labwc/environment')
+SYSTEM_ROOT = Path('/')
+SYSTEM_UID = 0
 SYSTEM_KEYS = ('XKBLAYOUT', 'XKBMODEL', 'XKBVARIANT', 'XKBOPTIONS')
 DESKTOP_KEYS = tuple(key.replace('XKB', 'XKB_DEFAULT_') for key in SYSTEM_KEYS)
 CODE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_-]*')
@@ -66,6 +73,7 @@ def settings(path, keys):
     result = {}
     for line in lines:
         key, separator, value = line.strip().partition('=')
+        key = key.strip()
         if separator and key in keys:
             match = re.fullmatch(r"""\s*(?:"([^"]*)"|'([^']*)'|([^\s#]*))\s*(?:#.*)?""", value)
             result[key] = next((part for part in match.groups() if part is not None), '') if match else None
@@ -86,10 +94,153 @@ def user_environment():
 def desktop_paths():
     user = user_environment()
     greeter = GREETER if GREETER.exists() else LABWC_DEFAULT
-    paths = [user] if user is not None and (LABWC.exists() or user.exists()) else []
+    paths = [user] if user is not None and user.exists() else []
     if greeter.exists():
         paths.append(greeter)
     return paths
+
+
+def desktop_values():
+    system = settings(SYSTEM, SYSTEM_KEYS)
+    if not system.get('XKBLAYOUT'):
+        raise ValueError(f'Cannot read the keyboard layout in {SYSTEM}.')
+    result = {}
+    for key, desktop in zip(SYSTEM_KEYS, DESKTOP_KEYS):
+        if key in system:
+            value = system[key]
+            if value is None or not re.fullmatch(r'[A-Za-z0-9_,:+.-]*', value):
+                raise ValueError(f'Cannot use the nonliteral {key} value in {SYSTEM}.')
+            result[desktop] = value
+    return result
+
+
+def desktop_edit(text, values):
+    remaining = dict(values)
+    lines = []
+    for line in text.splitlines(keepends=True):
+        key, equals, _ = line.strip().partition('=')
+        key = key.strip()
+        if not equals or key not in values:
+            lines.append(line)
+            continue
+        _, separator, comment = line.rstrip('\r\n').partition('#')
+        # labwc accepts full-line comments only.
+        if separator:
+            lines.append('#' + comment + '\n')
+        if key in remaining:
+            lines.append(f'{key}={remaining.pop(key)}\n')
+    if remaining and lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    lines.extend(f'{key}={value}\n' for key, value in remaining.items())
+    return ''.join(lines)
+
+
+def check_desktop_overrides(directory, layout, personal):
+    if not os.path.lexists(directory):
+        return []
+    folder = directory.lstat()
+    if not stat.S_ISDIR(folder.st_mode) or (not personal and (folder.st_uid != SYSTEM_UID or folder.st_mode & 0o022)):
+        raise ValueError(f'Review the labwc environment directory: {directory}')
+    files = sorted(directory.glob('*.env'))
+    for path in files:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or (not personal and (info.st_uid != SYSTEM_UID or info.st_mode & 0o022)):
+            raise ValueError(f'Review the labwc environment override: {path}')
+        for line in path.read_text(encoding='utf-8').splitlines():
+            key, equals, value = line.partition('=')
+            if equals and key.strip() == 'XKB_DEFAULT_LAYOUT' and value.strip() != layout:
+                raise ValueError(f'Conflicting keyboard layout in {path}. Review this desktop override.')
+    return files
+
+
+def write_desktop_file(path, revised, info):
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='.rpi-keyboard-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(revised)
+            stream.flush()
+            if info:
+                os.fchown(stream.fileno(), info.st_uid, info.st_gid)
+                for attr in os.listxattr(path):
+                    os.setxattr(stream.fileno(), attr, os.getxattr(path, attr))
+            os.fchmod(stream.fileno(), stat.S_IMODE(info.st_mode) if info else 0o644)
+            os.fsync(stream.fileno())
+        if info:
+            current = path.lstat()
+            if (current.st_dev,current.st_ino,current.st_ctime_ns) != (info.st_dev,info.st_ino,info.st_ctime_ns):
+                raise ValueError(f'Keyboard configuration changed during update: {path}')
+        elif os.path.lexists(path):
+            raise ValueError(f'Keyboard configuration appeared during update: {path}')
+        os.replace(tmp, path)
+        if path.read_bytes() != revised:
+            raise ValueError(f'Could not verify the saved keyboard configuration: {path}')
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def sync_desktop(*, personal=False, preview=False, selected_layout=None):
+    """Merge XKB keys in the shared environment or in this user's existing override."""
+    if not LABWC.exists():
+        return []
+    if personal:
+        if os.geteuid() == 0:
+            raise ValueError('Run a personal desktop update as the intended ordinary user.')
+        home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+        paths = [home / '.config/labwc/environment']
+    else:
+        paths = [LABWC_SYSTEM, LABWC_SKEL]
+        if GREETER.exists():
+            paths.append(GREETER)
+    values = desktop_values()
+    if selected_layout is not None:
+        values['XKB_DEFAULT_LAYOUT'] = selected_layout
+    changes = []
+    for path in paths:
+        extra = path.with_name('environment.d')
+        if not os.path.lexists(path) and not os.path.lexists(extra) and path != LABWC_SYSTEM:
+            continue
+        boundary = home if personal else SYSTEM_ROOT
+        for parent in path.parents:
+            if parent.exists():
+                info = parent.lstat()
+                if (not stat.S_ISDIR(info.st_mode) or
+                        (personal and info.st_uid != os.geteuid()) or
+                        (not personal and (info.st_uid != SYSTEM_UID or info.st_mode & 0o022))):
+                    raise ValueError(f'Unsafe keyboard configuration directory: {parent}')
+            if parent == boundary:
+                break
+        dropins = check_desktop_overrides(extra, values['XKB_DEFAULT_LAYOUT'], personal)
+        if not os.path.lexists(path) and not dropins and path != LABWC_SYSTEM:
+            continue
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                     or info.st_uid != (os.geteuid() if personal else SYSTEM_UID)
+                     or (not personal and info.st_mode & 0o022)):
+            raise ValueError(f'Review keyboard configuration ownership and type: {path}')
+        data = path.read_bytes() if info else b''
+        baseline = data
+        if not info and path == LABWC_SYSTEM and LABWC_DEFAULT.is_file():
+            baseline = LABWC_DEFAULT.read_bytes()
+        desired = values
+        if personal:
+            # Keep explicit physical-keyboard and modifier preferences in a user's override.
+            existing = settings(path, DESKTOP_KEYS)
+            desired = {key: value for key, value in values.items()
+                       if key == 'XKB_DEFAULT_LAYOUT' or key not in existing}
+        revised = desktop_edit(baseline.decode('utf-8', 'surrogateescape'), desired).encode('utf-8', 'surrogateescape')
+        if info and revised == data:
+            continue
+        changes.append(f'{path} {hashlib.sha256(data).hexdigest()} -> {hashlib.sha256(revised).hexdigest()}')
+        if preview:
+            continue
+        if not personal and os.geteuid() != 0:
+            raise ValueError('System-wide labwc configuration requires sudo.')
+        write_desktop_file(path, revised, info)
+    return changes
 
 
 def layout_pending(layout):
@@ -139,7 +290,7 @@ def current():
                 user = config_dir / 'labwc/environment'
         locations.append(('labwc user', user, DESKTOP_KEYS))
     locations.extend(('labwc defaults', path, DESKTOP_KEYS) for path in
-                     (Path('/etc/xdg/labwc/environment'), GREETER, LABWC_DEFAULT) if path.exists())
+                     (LABWC_SYSTEM, GREETER, LABWC_DEFAULT) if path.exists())
     for label, path, keys in locations:
         values = settings(path, keys)
         print(f'{label} stored configuration ({path}):')
@@ -226,26 +377,34 @@ def locale_environment(environ, *, generate=False, warn=True):
 
 
 def select(layout):
-    if not layout_pending(layout):
+    vendor_pending = layout_pending(layout)
+    shared_pending = sync_desktop(preview=True, selected_layout=layout)
+    if not vendor_pending and not shared_pending:
         print(f'Keyboard layout {layout} is already stored. Active session layout is unconfirmed.')
         return
-    command = [str(keyboard_backend()), 'nonint', 'do_configure_keyboard', layout]
     live = active_labwc()
-    if os.geteuid() != 0:
-        if not os.access(SUDO, os.X_OK):
-            raise ValueError('Changing the layout requires sudo or a root invocation.')
-        command.insert(0, str(SUDO))
-    try:
-        subprocess.run(command, stdin=subprocess.DEVNULL, check=True, env=locale_environment(os.environ, generate=True))
-    except subprocess.CalledProcessError as exc:
-        raise ValueError(f'Non-interactive raspi-config keyboard command failed (exit {exc.returncode}).') from exc
-    if layout_pending(layout):
-        raise ValueError(f'raspi-config did not store layout {layout} in the system or labwc configuration.')
+    if vendor_pending:
+        command = [str(keyboard_backend()), 'nonint', 'do_configure_keyboard', layout]
+        if os.geteuid() != 0:
+            if not os.access(SUDO, os.X_OK):
+                raise ValueError('Changing the layout requires sudo or a root invocation.')
+            command.insert(0, str(SUDO))
+        try:
+            subprocess.run(command, stdin=subprocess.DEVNULL, check=True, env=locale_environment(os.environ, generate=True))
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f'Non-interactive raspi-config keyboard command failed (exit {exc.returncode}).') from exc
+        if layout_pending(layout):
+            raise ValueError(f'raspi-config did not store layout {layout} in the system or labwc configuration.')
+    if sync_desktop(preview=True):
+        if os.geteuid() == 0:
+            sync_desktop()
+        else:
+            subprocess.run([str(SUDO), '/usr/local/bin/rpi-keyboard', '--sync-desktop'], check=True)
     print(f'Keyboard layout {layout} stored. No keyboard reboot needed.')
-    if live:
+    if live and vendor_pending:
         print('raspi-config requested a live labwc reload; test typing to confirm the active layout.')
     else:
-        print('No running labwc session for this user was detected; the active layout is unconfirmed.')
+        print('The desktop layout takes effect at login; the active layout is unconfirmed.')
 
 
 def main(argv=None):
@@ -253,9 +412,15 @@ def main(argv=None):
     options = parser.add_mutually_exclusive_group()
     options.add_argument('--list', action='store_true', help='list installed XKB layouts (default)')
     options.add_argument('--current', action='store_true', help='show stored keyboard configuration')
+    options.add_argument('--sync-desktop', action='store_true', help='align labwc defaults with the system keyboard')
+    options.add_argument('--sync-user', action='store_true', help='align an existing personal labwc environment')
+    parser.add_argument('--preview', action='store_true', help=argparse.SUPPRESS)
     options.add_argument('layout', nargs='?', help='set an XKB layout code (may request sudo)')
     args = parser.parse_args(argv)
-    if args.current:
+    if args.sync_desktop or args.sync_user:
+        for change in sync_desktop(personal=args.sync_user, preview=args.preview):
+            print(change if args.preview else 'Updated keyboard settings: ' + change.rsplit(' ', 3)[0])
+    elif args.current:
         current()
     elif args.layout is not None:
         select(args.layout)

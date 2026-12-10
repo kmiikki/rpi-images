@@ -265,9 +265,10 @@ def maintain_ide(args):
     base+=['--update-specs'] if existing else ['--no-default-packages']
     with tempfile.TemporaryDirectory(prefix='spyder-ide-plan-') as tmp:
         env=dict(os.environ,CONDA_PKGS_DIRS=str(Path(tmp)/'cache'))
+        print(f'Resolving the Spyder environment at {prefix} ...',flush=True)
         plan=json.loads(subprocess.check_output(base+['--dry-run','spyder'],env=env,text=True))
         if plan.get('success') is False:raise ValueError('IDE solver rejected request: '+str(plan))
-        print('IDE PLAN',json.dumps(plan),flush=True)
+        report_conda_transaction(conda_transaction(plan))
         if not args.apply:
             print('PLAN ONLY: IDE and scientific environments unchanged');return
         args.record_dir.mkdir(mode=0o700)
@@ -509,11 +510,9 @@ def main():
                                    ['spyder'] if args.add_spyder else conda_defaults)
             if native and any(i['name']=='spyder' for i in plan.get('actions',{}).get('LINK',[])):
                 solved_spyder(plan)
-            if not selecting:
-                print('CONDA PLAN',json.dumps(plan),flush=True)
+            transaction = conda_transaction(plan)
+            report_conda_transaction(transaction)
             if opencv_upgrade or selecting or integrated_update:
-                transaction = conda_transaction(plan)
-                report_conda_transaction(transaction)
                 token = conda_plan_token([str(prefix), sorted(requested), transaction] if selecting else transaction)
                 print('CONDA PLAN TOKEN '+token,flush=True)
                 if args.apply and (opencv_upgrade or selecting or args.approved_conda_plan) and token!=args.approved_conda_plan:
@@ -531,6 +530,7 @@ def main():
                 if native and any(i['name'] in ide_packages for i in links):
                     apply.append('--no-shortcuts')
                 if args.repair:apply.append('--force-reinstall')
+                print(f'Downloading {len(links)} reviewed scientific packages ...',flush=True)
                 subprocess.run(apply+['--download-only'],env=conda_env,check=True)
                 check_conda_files(work/'conda-cache',links,prefix,pip)
                 if add_only or selecting or integrated_update:
@@ -539,6 +539,7 @@ def main():
                     if (exact_plan.get('success') is False or
                             conda_transaction(exact_plan)!=conda_transaction(plan)):
                         raise ValueError('Offline Conda transaction differs from the reviewed plan')
+                print('Installing the reviewed scientific packages ...',flush=True)
                 subprocess.run(apply+['--offline'],env=conda_env,check=True)
                 if selecting or integrated_update:
                     verify_conda_links(prefix,links)
@@ -587,6 +588,7 @@ def main():
                 verify.append('--require-opencv-target')
             if 'spyder' in conda:
                 verify.append('--require-spyder')
+            print('Verifying Scientific Python ...',flush=True)
             subprocess.run(verify,check=True)
             if selecting - conda.keys():
                 raise ValueError('Optional package verification failed: ' + ', '.join(sorted(selecting-conda.keys())))

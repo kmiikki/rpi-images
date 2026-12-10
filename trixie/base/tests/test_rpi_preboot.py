@@ -232,10 +232,12 @@ class PrebootTests(unittest.TestCase):
         stack.enter_context(patch.object(Path, 'is_mount', return_value=True))
         self.char_device = stack.enter_context(patch.object(Path, 'is_char_device', return_value=False))
         self.layout_pending = Mock(return_value=True)
+        self.desktop_changes = Mock(return_value=[])
         self.backend = Mock()
         self.current_layout = 'us'
         stack.enter_context(patch.object(preboot.runpy, 'run_path', return_value={
             'layout_pending': self.layout_pending, 'keyboard_backend': self.backend,
+            'sync_desktop': self.desktop_changes,
             'layouts':lambda:{'fi':'Finnish','se':'Swedish','de':'German','us':'English (US)','gb':'English (UK)'},
             'settings':lambda *args:{'XKBLAYOUT':self.current_layout},
             'SYSTEM':None,'SYSTEM_KEYS':None,
@@ -296,6 +298,14 @@ class PrebootTests(unittest.TestCase):
         self.assertIn('No reboot required', self.invoke())
         self.assertFalse(self.module_file.exists())
         self.assertEqual(list(self.firmware.parent.glob('*.bak.*')), [])
+
+    def test_reused_layout_still_repairs_system_labwc_default(self):
+        self.invoke()
+        self.layout_pending.return_value = False
+        self.desktop_changes.return_value = ['stale shared layout']
+        self.run.reset_mock()
+        self.invoke()
+        self.run.assert_called_once_with([str(self.keyboard),'--sync-desktop'],check=True)
 
     def test_both_preview_flags_are_unprivileged_and_non_mutating(self):
         before = self.firmware.stat()

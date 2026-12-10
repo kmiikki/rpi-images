@@ -82,7 +82,7 @@ optional components, maintenance and recovery.
 See [Scientific Reporting and Document Generation](trixie/base/docs/scientific-reporting.md)
 for offline PDF and HTML reports in lab314.
 
-The installer on `main` is v1.0.2. It includes safer SSHFS disconnects,
-shared-prefix permission checks, optional lab314 package management and
-bounded persistent system logging.
-[Changelog](CHANGELOG.md) · [Lab314 maintenance](trixie/base/docs/lab314-maintenance.md) · [Pi 5 acceptance results](trixie/base/docs/tr2-home-acceptance.md#9-december-2026-laboratory-follow-up)
+Installer v1.0.3 checks that LibreOffice Calc can save and read a spreadsheet
+after an OS upgrade. It also updates desktop keyboard configuration and reports
+progress and elapsed time during installation and maintenance.
+[Changelog](CHANGELOG.md) · [Installation and repair](trixie/base/docs/unified-setup.md) · [Lab314 maintenance](trixie/base/docs/lab314-maintenance.md)

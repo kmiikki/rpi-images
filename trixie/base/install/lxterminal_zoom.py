@@ -1,6 +1,7 @@
 """Manage only LXTerminal's FI/SE zoom shortcuts, as the desktop account."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,8 @@ ORIGINAL = '# rpi-images: original '
 ABSENT = '# rpi-images: originally absent '
 NEW_SECTION = '# rpi-images: originally absent shortcut section'
 NEW_FILE = '# rpi-images: originally absent configuration file'
+PACKAGE_BASE = '# rpi-images: original package defaults sha256 '
+PACKAGE_CONFIG = Path('/usr/share/lxterminal/lxterminal.conf')
 SECTION = re.compile(r'^\s*\[([^]]+)\]\s*$')
 ASSIGN = re.compile(r'^\s*(' + '|'.join(ZOOM) + r')\s*=(.*)$')
 
@@ -58,13 +61,18 @@ def edit(text, restore=False, missing=False):
             lines.insert(start+1,VERSION+newline)
             return ''.join(lines), False
         flags = set(body)
-        own_comments = {NEW_SECTION, NEW_FILE, VERSION, *(ABSENT+key for key in ZOOM)}
+        defaults = [line for line in body if line.startswith(PACKAGE_BASE)]
+        if len(defaults)>1 or defaults and not re.fullmatch(r'[0-9a-f]{64}', defaults[0][len(PACKAGE_BASE):]):
+            raise ValueError('Original LXTerminal package defaults record is invalid; settings preserved.')
+        own_comments = {NEW_SECTION, NEW_FILE, VERSION, *defaults, *(ABSENT+key for key in ZOOM)}
         removed = {start, end, *(i for i,_,_ in active)}
         removed.update(i for i in range(start+1,end) if lines[i].rstrip('\r\n') in own_comments)
         if NEW_SECTION in flags and all(i in removed for i in range(header+1,limit)):
             removed.add(header)
-        result = [backup.get(i,line) for i,line in enumerate(lines) if i not in removed]
-        return ''.join(result), NEW_FILE in flags and not result
+        result = ''.join(backup.get(i,line) for i,line in enumerate(lines) if i not in removed)
+        # Discard untouched package defaults when restoring an originally absent file.
+        digest = hashlib.sha256(result.encode('utf-8', errors='surrogateescape')).hexdigest()
+        return result, NEW_FILE in flags and (not result or PACKAGE_BASE+digest in defaults)
     if restore:
         if any(line.startswith((ORIGINAL,ABSENT)) for line in lines):
             raise ValueError('LXTerminal management markers are missing; settings preserved.')
@@ -87,8 +95,10 @@ def edit(text, restore=False, missing=False):
         lines.append('[shortcut]'+newline)
         present = set()
         block.append(NEW_SECTION)
-        if missing:
-            block.append(NEW_FILE)
+    if missing:
+        block.append(NEW_FILE)
+        if text:
+            block.append(PACKAGE_BASE + hashlib.sha256(text.encode('utf-8', errors='surrogateescape')).hexdigest())
     if not lines[header].endswith(('\r','\n')):
         lines[header] += newline
     block.extend(ABSENT+k for k in ZOOM if k not in present)
@@ -140,7 +150,13 @@ def configure(home, layout, restore=False, preview=False, tracked=False):
             if len(contents)>1024*1024 or os.fstat(file.fileno()).st_ctime_ns!=info.st_ctime_ns:
                 raise ValueError('LXTerminal configuration is too large or changed while reading.')
     except FileNotFoundError:
-        info, contents = None, b''
+        info = None
+        if tracked:
+            raise ValueError('Tracked LXTerminal configuration is missing; settings preserved.')
+        # LXTerminal normally loads the installed desktop defaults on first launch.
+        contents = PACKAGE_CONFIG.read_bytes() if not restore and PACKAGE_CONFIG.is_file() else b''
+        if contents and not contents.endswith((b'\r', b'\n')):
+            contents += b'\n'
     text = contents.decode('utf-8', errors='surrogateescape')
     if tracked and BEGIN not in text.splitlines():
         raise ValueError('Tracked LXTerminal markers are missing; settings preserved.')

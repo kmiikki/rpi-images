@@ -302,6 +302,29 @@ class OrchestrationTests(unittest.TestCase):
                 self.assertEqual(result,0)
                 self.assertIn('A reboot is recommended',host.output)
                 self.assertFalse(any('reboot' in command for command in host.calls))
+                self.assertRegex(host.output,r'\[1/\d+\] accounts:')
+                self.assertNotIn('acceptance',host.output.lower())
+
+    def test_renderer_warning_requires_the_affected_installed_build(self):
+        affected='/opt/lab314/conda-meta/qt-webengine-5.15.15-h6406779_4.json'
+        for files in ([],[affected]):
+            with self.subTest(files=files):
+                result,host,_=self.execute(['--profile','GENERAL'],FakeHost(existing=files))
+                self.assertEqual(result,0)
+                self.assertEqual('LIMITED standalone QtWebEngine' in host.output,bool(files))
+                self.assertNotRegex(host.output,r'\btr[123]\b')
+
+    def test_elapsed_time_counts_each_invocation_including_management_and_failure(self):
+        host=FakeHost()
+        for argv,duration,expected,code in (
+                (['--profile','GENERAL'],674,'00:11:14',0),
+                (['--manage','--action','update','--all'],3900,'01:05:00',0),
+                (['--manage','--action','add','--package','pytorch'],2,'00:00:02',1)):
+            with (self.subTest(argv=argv),patch.object(m,'dispatch',return_value=code),
+                  patch.object(m.time,'monotonic',side_effect=[340000,340000+duration]),
+                  contextlib.redirect_stdout(io.StringIO()) as output):
+                self.assertEqual(m.main(argv,host),code)
+                self.assertEqual(output.getvalue(),f'Elapsed time (this invocation): {expected}\n')
 
     def test_standard_workflow_calls_existing_scripts(self):
         result,h,ensure=self.execute(['--profile','GENERAL'])

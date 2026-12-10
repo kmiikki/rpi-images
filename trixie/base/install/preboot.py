@@ -453,6 +453,7 @@ def configure_keyboard(plan, show_plan, override, interactive):
     if selected not in layouts and not (current_valid and selected == current):
         raise ValueError(f'Keyboard layout {selected!r} is unavailable. Select --keyboard-layout explicitly.')
     keyboard_pending = not reuse and selected in layouts and keyboard['layout_pending'](selected)
+    desktop_pending = bool(keyboard['sync_desktop'](preview=True,selected_layout=selected)) if current_valid else False
     if keyboard_pending:
         keyboard['keyboard_backend']()
     if show_plan:
@@ -469,12 +470,14 @@ def configure_keyboard(plan, show_plan, override, interactive):
     if not reuse and selected in layouts:
         print(f'Checking keyboard configuration ({selected}).', flush=True)
         subprocess.run([str(KEYBOARD), selected], check=True)
+    elif desktop_pending:
+        subprocess.run([str(KEYBOARD), '--sync-desktop'], check=True)
     else:
         print(f'Keeping the stored keyboard layout ({selected}); active layout unconfirmed.')
     if selected != saved:
         statefiles.secure_directory(KEYBOARD_PREFERENCE.parent, create=True, uid=SYSTEM_OWNER[0])
         statefiles.atomic_write(KEYBOARD_PREFERENCE, (json.dumps({'version': 1, 'layout': selected})+'\n').encode())
-    return selected, install_pending or keyboard_pending or selected != saved
+    return selected, install_pending or keyboard_pending or desktop_pending or selected != saved
 
 
 def _configure(plan, show_plan, layout, interactive, firmware, approve_firmware=None):

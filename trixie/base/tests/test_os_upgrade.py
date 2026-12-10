@@ -93,6 +93,17 @@ class UpgradeTests(unittest.TestCase):
     def perform(self, approve=lambda:True, approve_removals=lambda _packages:False):
         return upgrade.run(self.host,self.store,m.lifecycle.apt_inventory,approve,approve_removals,first_install=True)
 
+    def test_broken_calc_blocks_upgrade_success_and_reboot_checkpoint(self):
+        self.host.apt['libreoffice-calc:arm64']='test'
+        self.store.data['primary']='alice'
+        with patch('libreoffice_health.ensure',side_effect=ValueError('Calc failed')) as check, \
+                redirect_stdout(io.StringIO()) as output, self.assertRaisesRegex(ValueError,'Calc failed'):
+            self.perform()
+        check.assert_called_once_with(self.host,'alice',self.store)
+        self.assertNotIn('Full OS upgrade: PASS',output.getvalue())
+        self.assertEqual(self.store.load()['os_upgrade']['phase'],'libreoffice')
+        self.assertFalse(upgrade.reboot_pending(self.store.data))
+
     def test_fresh_full_upgrade_precedes_reboot_and_never_repeats_after_reboot(self):
         ready=m.preboot.BootStatus.READY
         reboot=m.preboot.BootStatus.REBOOT_REQUIRED

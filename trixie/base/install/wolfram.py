@@ -249,7 +249,6 @@ def verify(host, store, *, smoke=False):
                   f'LIMITED {label} calculation did not return 4; check licensing and run it manually')
     else:
         print('WolframScript calculation: not run by this read-only verification')
-    print('PENDING MANUAL ACCEPTANCE: launch both menu entries, evaluate the GUI notebook plot and CLI expression.')
 
 
 def standalone():

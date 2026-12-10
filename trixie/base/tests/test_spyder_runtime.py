@@ -39,7 +39,7 @@ class SpyderRuntimeTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(gui.report_smoke(console, console, web), code)
             self.assertIn('console smoke test: ' + ('PASS' if console else 'FAIL'), output.getvalue())
-            self.assertIn('PENDING ACCEPTANCE', output.getvalue())
+            self.assertIn('isolated Spyder profile', output.getvalue())
             self.assertEqual('LIMITED standalone' in output.getvalue(), console and not web)
 
     def test_settings_are_limited_to_spyder_and_preserve_display_credentials(self):

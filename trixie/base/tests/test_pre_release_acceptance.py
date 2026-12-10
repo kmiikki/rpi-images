@@ -56,6 +56,7 @@ class ResumeTests(unittest.TestCase):
             with (redirect_stdout(io.StringIO()) as output,
                   patch.object(sys.stdin, 'isatty', return_value=True),
                   patch.object(host, 'run', side_effect=run),
+                  patch.object(setup.lifecycle, 'apt_inventory', return_value={}),
                   patch.object(setup, 'ask', side_effect=lambda prompt, default: answers[prompt]) as prompts,
                   patch.object(wlan, 'read_state', side_effect=lambda host: state.copy()),
                   patch.object(wlan, 'boot_id', side_effect=lambda: boot),
@@ -318,7 +319,8 @@ class DesktopAndAptTests(unittest.TestCase):
                 {'wolfram-engine':'15.0.1'}, {}
             ]):
                 self.assertEqual(lifecycle.apply_removal(self.store,self.host,actions,blocked),0)
-        self.assertIn('PENDING MANUAL ACCEPTANCE',output.getvalue())
+        self.assertIn('PASS Wolfram Mathematica (GUI)',output.getvalue())
+        self.assertNotIn('PENDING MANUAL ACCEPTANCE',output.getvalue())
         self.assertFalse(local_gui.exists())
         self.assertFalse(local_cli.exists())
         self.assertEqual(own.read_text(),'personal file')

@@ -24,6 +24,9 @@ import wolfram
 HERE = lifecycle.HERE
 BASE = lifecycle.BASE
 CONDA = '/opt/conda/bin/conda'
+# 1.0.2 preboot installed this exact utility without a managed-file receipt.
+KEYBOARD_102 = dict(kind='file', mode=0o755, uid=0, gid=0,
+                   sha256='831215b294c0756d29d0e4daf5683da77394948d2f6ab7979da6ed14e058946d')
 
 
 @dataclass
@@ -48,6 +51,11 @@ def checked_path(store, name):
     return path
 
 
+def plain_keyboard_metadata(store, name):
+    path = store.trusted_parents(name)
+    return path.lstat().st_nlink == 1 and not os.listxattr(path, follow_symlinks=False)
+
+
 def add_file(store, files, component, name, content=None, mode=0o644, link=None, managed_only=False):
     current = store.inspect(name)
     record = store.data['paths'].get(name)
@@ -59,11 +67,13 @@ def add_file(store, files, component, name, content=None, mode=0o644, link=None,
     if current == desired:
         print(f'  KEEP {name}')
         return
+    released_keyboard = name == str(preboot.KEYBOARD) and current == KEYBOARD_102
     if ((managed_only and not record) or current.get('kind') == 'unavailable'
+            or (released_keyboard and not plain_keyboard_metadata(store,name))
             or (record and (record.get('conflict') or record.get('component') != component
                 or current != record.get('installed') and not (
                     current == ABSENT and record.get('original') == ABSENT)))
-            or (not record and current != ABSENT)):
+            or (not record and current != ABSENT and not released_keyboard)):
         print(f'  PRESERVE {name} (operator changes or unknown ownership)')
         return
     checked_path(store, name)
@@ -75,6 +85,9 @@ def install_file(store, file):
     path = checked_path(store, file.name)
     if store.snapshot(file.name) != file.current:
         raise ValueError(f'File changed after review: {file.name}')
+    if (file.name == str(preboot.KEYBOARD) and file.current == KEYBOARD_102
+            and not plain_keyboard_metadata(store,file.name)):
+        raise ValueError(f'Keyboard utility metadata changed after review: {file.name}')
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     mode, uid, gid = (file.desired[k] for k in ('mode','uid','gid'))
     if file.desired['kind'] == 'symlink':
@@ -240,6 +253,7 @@ def apply_apt(store,host,plan):
         if current.get('wolfram-engine')==selected_wolfram and 'wolfram-engine' in packages:
             store.data['wolfram_owned']=packages['wolfram-engine']
     store.save()
+    os_upgrade.check_installed_calc(host,store,packages)
 
 
 @dataclass
@@ -291,6 +305,7 @@ def prefix_fingerprint(store, name):
 
 
 def conda_plan(host, store, component, name, specs, *, fingerprint=None):
+    print(f'Checking {name} and resolving its package update ...',flush=True)
     prefix=checked_path(store,name)
     entry=store.data['paths'].get(name,{})
     if not entry.get('tree') or (entry.get('conflict') and component!='lab314') or not host.environment(prefix):
@@ -513,21 +528,35 @@ def apply_conda(host,store,step,command):
 
 
 def terminal_plan(store,host,layout):
-    if layout not in ('fi','se') or not store.data.get('terminal_shortcuts'):
+    template_record = store.data.get('paths', {}).get(lifecycle.TERMINAL_TEMPLATE)
+    removed = (store.data.get('terminal_shortcuts') == {} and
+               (not template_record or template_record.get('installed') == template_record.get('original')))
+    if removed or layout not in ('fi','se'):
         print('  KEEP LXTerminal settings.')
         return None
-    target=lifecycle.installed_desktop_target(store,host)
-    tracked=store.data['terminal_shortcuts'].get(target['name']) if target else None
-    if not tracked or any(tracked.get(key)!=value for key,value in target.items()):
-        print('  PRESERVE LXTerminal settings (requires the recorded desktop user).')
-        return None
+    changed = []
+    records = store.data.get('terminal_shortcuts', {})
+    for target in lifecycle.saved_desktop_targets(store, host):
+        name = target['name']
+        tracked = records.get(name)
+        try:
+            if tracked and any(tracked.get(key) != value for key, value in target.items()):
+                raise ValueError('recorded owner or home changed')
+            action = lifecycle.terminal_shortcuts(host,target,layout=layout,preview=True,tracked=bool(tracked))
+        except (ValueError,OSError,subprocess.SubprocessError) as error:
+            print(f'  PRESERVE LXTerminal settings for {name}:',redact(error))
+            continue
+        print(f'  LXTerminal zoom for {name}: {action}.')
+        if action == 'changed' or (action == 'managed' and not tracked):
+            changed.append(target)
     try:
-        action=lifecycle.terminal_shortcuts(host,target,layout=layout,preview=True,tracked=True)
-    except (ValueError,OSError,subprocess.SubprocessError) as error:
-        print('  PRESERVE LXTerminal settings:',redact(error))
-        return None
-    print('  LXTerminal zoom:',action)
-    return target if action=='changed' else None
+        template = lifecycle.terminal_template(store, layout, preview=True)
+    except (ValueError, OSError) as error:
+        print('  PRESERVE LXTerminal defaults for new accounts:', redact(error))
+        template = 'preserved'
+    else:
+        print(f'  LXTerminal defaults for new accounts: {template}.')
+    return {'users': changed, 'template': template == 'changed'} if changed or template == 'changed' else None
 
 
 def verify(host,store,selected,layout,conda,imaging):
@@ -560,7 +589,7 @@ def verify(host,store,selected,layout,conda,imaging):
         lifecycle.run_imaging(store,host,'diagnose')
     print('Keyboard layout retained:',layout or 'unknown')
     if selected.get('spyder'):
-        lifecycle.spyder_pending()
+        lifecycle.report_webengine(host,lifecycle.location(store.data,'lab314'))
 
 
 @contextmanager
@@ -584,7 +613,7 @@ def log_operation(host,store):
         host.log=old
 
 
-def plan_id(store, apt, conda, files, terminal, imaging):
+def plan_id(store, apt, conda, files, terminal, imaging, keyboards=()):
     facts={
         'installation':store.data.get('id'),
         'selection':store.data['selected'],
@@ -593,6 +622,7 @@ def plan_id(store, apt, conda, files, terminal, imaging):
         'conda': [(step.name,step.source,step.transaction) for step in conda],
         'files': [(file.name,file.current,file.desired) for file in files],
         'terminal':terminal,
+        'keyboards':keyboards,
         'imaging':imaging,
     }
     return hashlib.sha256(json.dumps(facts,sort_keys=True).encode()).hexdigest()
@@ -610,6 +640,7 @@ def run(host,store,args):
     print('Excluded optional components:', ', '.join(name for name,present in selected.items() if not present))
     with lifecycle.inspection(host):
         work=Path(host.env['TMPDIR'])
+        print('Refreshing package lists and resolving the OS update ...',flush=True)
         apt=apt_plan(host,store,work/'apt',selected)
         wolfram_update=None
         for action in apt[3]:
@@ -624,14 +655,22 @@ def run(host,store,args):
             print('  Reconcile Wolfram desktop entries from the installed package after APT.')
         layout=preboot.active_layout()
         files=file_plan(store,host,selected,layout)
+        check_keyboard=bool(layout and store.data.get('profile') and host.exists('/usr/bin/labwc'))
+        keyboard_users=[]
+        keyboards=[]
+        if check_keyboard:
+            keyboard_users=[target['name'] for target in lifecycle.saved_desktop_targets(store,host)]
+            keyboards=lifecycle.desktop_keyboards(host,keyboard_users,shared=True,preview=True)
         terminal=terminal_plan(store,host,layout)
         imaging=None
         if selected.get('imaging'):
             imaging=lifecycle.run_imaging(store,host,'update',preview=True).stdout
             print(imaging.rstrip())
-        print('\nVerifying the Conda plans in a private cache.',flush=True)
-        commands=[verify_conda_transaction(host,store,step) for step in conda]
-        fingerprint=plan_id(store,apt,conda,files,terminal,imaging)
+        commands=[]
+        for index,step in enumerate(conda,1):
+            print(f'Checking package files for {step.name} ({index}/{len(conda)}) ...',flush=True)
+            commands.append(verify_conda_transaction(host,store,step))
+        fingerprint=plan_id(store,apt,conda,files,terminal,imaging,keyboards)
         print('Update All plan ID:',fingerprint,flush=True)
         if args.expect_plan and args.expect_plan!=fingerprint:
             raise ValueError('Update All differs from the previously reviewed plan; approve the new plan.')
@@ -647,6 +686,7 @@ def run(host,store,args):
             if json.dumps(store.data,sort_keys=True)!=initial:
                 raise ValueError('The installation record changed after review; run Update All again.')
             with log_operation(host,store):
+                print('Checking installed files against the reviewed plan ...',flush=True)
                 for step in conda:
                     if prefix_fingerprint(store,step.name)!=step.source:
                         raise ValueError(f'Environment changed after review: {step.name}')
@@ -657,13 +697,18 @@ def run(host,store,args):
                         raise ValueError(f'File changed after review: {file.name}')
                 if imaging is not None and lifecycle.run_imaging(store,host,'update',preview=True).stdout!=imaging:
                     raise ValueError('Scientific Imaging plan changed after review.')
+                if check_keyboard and lifecycle.desktop_keyboards(host,keyboard_users,shared=True,preview=True)!=keyboards:
+                    raise ValueError('Keyboard configuration changed after review.')
+                print('Applying the OS package plan ...',flush=True)
                 apply_apt(store,host,apt)
                 if selected.get('wolfram') and wolfram.PACKAGE in lifecycle.apt_inventory(host):
                     lifecycle.reconcile_wolfram_launchers(store,host)
                 for step,command in zip(conda,commands):
+                    print(f'Applying the package plan for {step.name} ...',flush=True)
                     apply_conda(host,store,step,command)
                 for component in dict.fromkeys(file.component for file in files):
                     group=[file for file in files if file.component==component]
+                    print(f'Deploying {len(group)} managed file(s) for {component} ...',flush=True)
                     with store.stage(component,[(file.name,False) for file in group],repair_missing=True):
                         if component=='spyder-desktop':
                             with lifecycle.spyder_prefix_receipt(store):
@@ -674,13 +719,27 @@ def run(host,store,args):
                                 install_file(store,file)
                 if any(file.component=='preboot' for file in files):
                     store.data['pending_boot']=os_upgrade.boot_id()
+                if check_keyboard and (keyboards or apt[3]):
+                    if lifecycle.desktop_keyboards(host,keyboard_users,shared=True,preview=True)!=keyboards:
+                        raise ValueError('Keyboard configuration changed during the update. Review a new plan.')
+                    if keyboards:
+                        lifecycle.desktop_keyboards(host,keyboard_users,shared=True)
                 if terminal:
-                    print(lifecycle.apply_terminal_shortcuts(store,host,terminal,layout))
+                    if preboot.active_layout() != layout:
+                        raise ValueError('Keyboard layout changed after review.')
+                    current = lifecycle.saved_desktop_targets(store, host)
+                    for target in terminal['users']:
+                        if target not in current:
+                            raise ValueError('LXTerminal account changed after review.')
+                        print(lifecycle.apply_terminal_shortcuts(store,host,target,layout))
+                    if terminal['template']:
+                        lifecycle.terminal_template(store, layout)
                 if imaging is not None:
                     paths=[(lifecycle.app_record(app),False) for app in store.data['imaging']['apps']]
                     with store.stage('imaging',paths):
                         lifecycle.run_imaging(store,host,'update')
                 with store.stage('verification'):
+                    print('Verifying the updated installation ...',flush=True)
                     verify(host,store,selected,layout,conda,imaging)
                 if (store.data.get('pending_boot')==os_upgrade.boot_id()
                         or os_upgrade.reboot_pending(store.data)):

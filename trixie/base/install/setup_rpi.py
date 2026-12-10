@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import uuid4
 
 import rpi_accounts as accounts
@@ -27,13 +28,13 @@ import locale_setup
 import wlan
 import wolfram
 import os_upgrade
-from diagnostics import Log, redact
+from diagnostics import Log, import_origin, redact
 from lab314_selection import saved_packages
 from installation_state import Store, tree_fingerprint
 
 HERE=Path(__file__).resolve().parent
 BASE=HERE.parent
-VERSION='1.0.2'
+VERSION='1.0.3'
 locale_environment = locale_setup.keyboard['locale_environment']
 SHARE_NAMES = {'GENERAL': 'rpi-share.json', 'HOME': 'rpi-share.home.json', 'AALTO': 'rpi-share.aalto.json'}
 SHARE_EXAMPLE = 'rpi-share.example.json'
@@ -638,7 +639,7 @@ def stages(a,plan):
     if c['wolfram']:result.append(('wolfram','KEEP Wolfram Engine; reconcile GUI and CLI launchers' if plan['existing_wolfram'] else 'Install optional APT package and reconcile GUI and CLI launchers'))
     if c['share']:result.append(('share','INSTALL '+str(plan['share_prefix']/'bin/rpi-share')+'; '+plan['config_source']))
     if c['imaging']:result.append(('imaging','DEFER unless approved local source and explicit applications are available'))
-    result.append(('verification','VERIFY selected components and report deferred GUI/hardware/network acceptance'))
+    result.append(('verification','Verify the selected software and system settings'))
     return result
 
 
@@ -708,13 +709,15 @@ def apply(a,plan,state,host):
         if not parent.is_dir():raise ValueError('IDE prefix parent must already exist')
         record=Path(tempfile.mkdtemp(prefix='.rpi-ide-records-',dir=parent))/'operation'
         host.run(['/usr/bin/python3','-IB',HERE/'update_lab314.py','--ide-prefix',a.ide_prefix,'--apply','--record-dir',record])
-    for name,description in stages(a,plan):
+    planned=stages(a,plan)
+    for index,(name,description) in enumerate(planned,1):
         if core_failed and name!='verification':
             results.append((name,'BLOCKED','earlier required component failed'))
             if store:
                 store.data['components'].setdefault(name,{}).update(status='blocked',updated=lifecycle.now())
                 store.save()
             continue
+        print(f'[{index}/{len(planned)}] {lifecycle.LABELS.get(name,name)}: {description}',flush=True)
         if getattr(host,'log',None):
             host.log.stage=name
         try:
@@ -729,6 +732,8 @@ def apply(a,plan,state,host):
                     else:
                         accounts.ensure_user(plan['primary'],admin=True,passwordless=True)
                         for user in plan['additional']:accounts.ensure_user(user,admin=True)
+                    if store and plan.get('keyboard_layout') and host.exists('/usr/bin/labwc'):
+                        lifecycle.desktop_keyboards(host,[plan['primary'],*plan['additional'],state.get('invoking_user')])
                     if plan.get('continue_hostname') and plan['hostname']==state['hostname']:
                         host.change_hostname(state['hostname'],plan['hostname'],plan['continue_hostname']['previous'])
                     elif plan['hostname']!=state['hostname']:
@@ -747,10 +752,14 @@ def apply(a,plan,state,host):
                 elif name=='wlan':
                     detail=apply_wlan(host,plan,store)
                 elif name=='terminal-shortcuts':
-                    user=plan['desktop_account']
-                    target=plan.get('desktop_user') or lifecycle.terminal_target(host.snapshot(),user)
-                    detail=(lifecycle.apply_terminal_shortcuts(store,host,target,plan['keyboard_layout']) if target
-                            else f'DEFERRED: desktop account {user} unavailable for LXTerminal configuration.')
+                    targets = lifecycle.desktop_targets(host.snapshot(), plan['primary'], plan['additional'],
+                                                        desktop=plan['desktop_account'])
+                    outcomes = [lifecycle.apply_terminal_shortcuts(store,host,target,plan['keyboard_layout'])
+                                for target in targets]
+                    if store:
+                        template = lifecycle.terminal_template(store, plan['keyboard_layout'])
+                        outcomes.append(f'LXTerminal defaults for new accounts: {template}.')
+                    detail = ' '.join(sorted(outcomes, key=lambda message: not message.startswith('DEFERRED')))
                 elif name=='chromium':
                     detail=lifecycle.chromium_policy(store or Store(),mode=plan['chromium_policy'],apply=True)
                 elif name=='system':
@@ -795,7 +804,7 @@ def apply(a,plan,state,host):
                     elif a.lab_prefix==Path('/opt/lab314'):
                         changes=lifecycle.install_spyder_launcher(host,store)
                         detail=('Desktop and terminal launcher definitions reconciled' if 'updated' in changes
-                                else 'Existing launchers checked')+'; graphical acceptance pending'
+                                else 'Existing launchers checked')
                 elif name=='shell':
                     if a.lab_prefix!=Path('/opt/lab314'):
                         detail='DEFERRED default autoactivation for custom prefix; use existing explicit activation'
@@ -885,12 +894,19 @@ def apply(a,plan,state,host):
                             check=host.run(argv,capture=True)
                             if 'NTPSynchronized' in argv and check.stdout.strip()!='yes':
                                 raise ValueError('time synchronization pending')
-                            print('VERIFY PASS',' '.join(str(x) for x in argv),check.stdout.strip())
+                            if argv[0]=='bash' and Path(argv[1]).name.startswith('verify_rpi_'):
+                                label='Scientific Python' if Path(argv[1]).name=='verify_rpi_lab314.sh' else 'Hardware Python'
+                                for line in check.stdout.splitlines():
+                                    if not import_origin(line) and not line.startswith('PASS '):
+                                        print(line)
+                                print('VERIFY PASS',label)
+                            else:
+                                print('VERIFY PASS',' '.join(str(x) for x in argv),check.stdout.strip())
                         except (ValueError,OSError,subprocess.SubprocessError) as exc:
                             print('VERIFY FAIL',' '.join(str(x) for x in argv))
                             errors.append(str(exc))
                     if errors:raise ValueError('; '.join(errors))
-                    detail='Completed components checked; GUI, camera performance and network access require acceptance'
+                    detail='Selected software and system checks completed'
                 if store and detail.startswith('DEFERRED'):
                     store.data['components'][name]['status']='deferred'
             results.append((name,'DEFERRED' if detail.startswith('DEFERRED') else 'PASS',detail or description))
@@ -928,15 +944,14 @@ def apply(a,plan,state,host):
     if plan.get('kernel_compatibility'):
         print(plan['kernel_compatibility'])
     if plan['components']['spyder']:
-        lifecycle.spyder_pending()
-        if host.exists(a.lab_prefix/'conda-meta/qt-webengine-5.15.15-h6406779_4.json'):
-            print('LIMITED standalone QtWebEngine: the installed build previously failed the default-sandbox renderer probe on tr3. This setup did not run that probe.')
-            print('Run check_spyder_gui.py from the logged-in desktop to test this device. Check formatted Help with Ctrl+I in Spyder.')
+        lifecycle.report_webengine(host,a.lab_prefix)
     for name,selected in plan['components'].items():
         if not selected:print('NOT SELECTED',name)
     if any(status in ('FAIL','BLOCKED') for _,status,_ in results):
         print('Retry: review the first failed stage, use setup-rpi.sh --manage --action diagnose, then rerun setup after correction. Preserve incomplete prefixes.')
         return 1
+    print('Installation completed with deferred components.' if any(status=='DEFERRED' for _,status,_ in results)
+          else 'Installation completed successfully.')
     print('A reboot is recommended after successful installation. Run sudo reboot when ready.')
     return 0
 
@@ -952,7 +967,8 @@ def show_plan(a, plan, state, boot_status, host):
     if plan.get('keyboard_layout'):
         print(f"  Keyboard layout          {plan['keyboard_layout']}")
     if plan.get('desktop_account') and plan.get('keyboard_layout') in ('fi','se'):
-        print(f"  LXTerminal zoom          {plan['desktop_account']} (if LXTerminal is selected)")
+        users = dict.fromkeys((plan['desktop_account'], plan['primary'], *plan['additional']))
+        print('  LXTerminal zoom          ' + ', '.join(users) + ' and new accounts (if LXTerminal is selected)')
     if boot_status is preboot.BootStatus.READY:
         print('  I²C and SPI              Ready')
     elif boot_status is preboot.BootStatus.REBOOT_REQUIRED:
@@ -1018,6 +1034,18 @@ def show_plan(a, plan, state, boot_status, host):
 
 def main(argv=None,host=None):
     argv=sys.argv[1:] if argv is None else list(argv)
+    if any(option in argv for option in ('-h','--help','--version')):
+        return dispatch(argv,host)
+    started=time.monotonic()
+    try:
+        return dispatch(argv,host)
+    finally:
+        minutes,seconds=divmod(int(time.monotonic()-started),60)
+        hours,minutes=divmod(minutes,60)
+        print(f'Elapsed time (this invocation): {hours:02}:{minutes:02}:{seconds:02}',flush=True)
+
+
+def dispatch(argv,host):
     if '--manage' in argv:
         return lifecycle.main(argv,host or Host())
     if '--preboot' in argv:
@@ -1132,10 +1160,9 @@ def normal_setup(a,state,host,target,firmware):
         if candidates and not a.plan and sys.stdin.isatty():
             choose_share_source(a, candidates)
             continue
-        desktop_account=(plan['primary'] if a.profile=='AALTO' else state['invoking_user']) if target else None
+        desktop_account=(plan['primary'] if a.profile=='AALTO' else state['invoking_user'] or plan['primary']) if target else None
         plan.update(preboot=target and firmware, keyboard_layout=layout,
                     desktop_account=desktop_account,
-                    desktop_user=lifecycle.terminal_target(state,desktop_account) if desktop_account else None,
                     reconcile=bool(established or any(state.get('existing',{}).values())) and bool(store),
                     explicit_ssh=explicit_ssh,
                     continue_hostname=pending_host if continuing_host and plan['hostname']==pending_host['name'] else None)
@@ -1227,6 +1254,7 @@ def normal_setup(a,state,host,target,firmware):
         if firmware and status is preboot.BootStatus.DEVICES_MISSING:
             preboot.report_reboot(status)
             return 1
+    upgrade_skipped=False
     if store:
         upgrade=data.get('os_upgrade',{})
         first=upgrade.get('status')=='not-started' or (
@@ -1239,6 +1267,7 @@ def normal_setup(a,state,host,target,firmware):
                 return 1
         else:
             print('Raspberry Pi OS Update:',os_upgrade.description(data))
+            upgrade_skipped=True
     kernel_reboot=False
     if target and firmware and hasattr(host,'run_kernel_compatibility'):
         wanted=a.kernel_4k if a.kernel_4k is not None else plan['components']['spyder']
@@ -1262,7 +1291,11 @@ def normal_setup(a,state,host,target,firmware):
     if target:
         if firmware:
             preboot.report_reboot(boot_status)
-        if kernel_reboot or boot_status is preboot.BootStatus.REBOOT_REQUIRED or os_upgrade.reboot_pending(data):
+        pause_for_boot=kernel_reboot or boot_status is preboot.BootStatus.REBOOT_REQUIRED or os_upgrade.reboot_pending(data)
+        if upgrade_skipped and (pause_for_boot or not plan['components']['system']):
+            # A previous installer may have checkpointed APT before checking Calc.
+            os_upgrade.check_installed_calc(host,store,lifecycle.apt_inventory(host))
+        if pause_for_boot:
             if country and store:
                 if getattr(host,'log',None):
                     host.log.stage='wlan'

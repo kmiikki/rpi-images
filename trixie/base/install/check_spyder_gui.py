@@ -122,7 +122,7 @@ def report_smoke(completed, console_ok, web_ok):
     print(f'Isolated Spyder GUI and console smoke test: {"PASS" if spyder_ok else "FAIL"}')
     if spyder_ok and not web_ok:
         print('LIMITED standalone QtWebEngine. See webengine.log for the separate renderer failure.')
-    print('Normal desktop startup, Plots and formatted Help: PENDING ACCEPTANCE in the desktop session.')
+    print('This diagnostic used an isolated Spyder profile.')
     return int(not (spyder_ok and web_ok))
 
 
@@ -182,8 +182,8 @@ def main():
     if not platform_ok:
         log = (out/'qt-platform.log').read_text()
         if 'current authorization' in log or 'No desktop display' in log or 'could not connect to display' in log.lower():
-            print('PENDING ACCEPTANCE: retry as the logged-in local desktop user after a fresh login '
-                  'or a pending reboot. The display connection failed before a Spyder window opened.')
+            print('The display connection failed before a Spyder window opened. Retry from a terminal '
+                  'in the logged-in desktop session after signing in again or completing a pending reboot.')
         return 1
     web_ok, status = run_check([*command,*mode,'--probe','webengine'],env,out/'webengine.log',65)
     print(f'Standalone QtWebEngine (local HTML/JavaScript): {"PASS" if web_ok else "FAIL"} ({status})', flush=True)

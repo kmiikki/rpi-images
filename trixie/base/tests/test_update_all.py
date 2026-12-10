@@ -31,6 +31,19 @@ class UpdateAllTests(unittest.TestCase):
             self.store.save()
         self.host=SimpleNamespace(env={'TMPDIR':tmp.name},log=None)
 
+    def test_update_includes_untracked_additional_user_and_respects_component_removal(self):
+        primary={'name':'chem','uid':1000,'home':'/home/chem'}
+        additional={'name':'chem-it','uid':1001,'home':'/home/chem-it'}
+        self.store.data['terminal_shortcuts']={'chem':{**primary,'layout':'fi'}}
+        with (patch.object(lifecycle,'saved_desktop_targets',return_value=[primary,additional]) as targets,
+              patch.object(lifecycle,'terminal_shortcuts',side_effect=['managed','changed']) as prepare,
+              patch.object(lifecycle,'terminal_template',return_value='changed'), redirect_stdout(io.StringIO())):
+            self.assertEqual(update.terminal_plan(self.store,self.host,'fi'),{'users':[additional],'template':True})
+            self.assertEqual([call.kwargs['tracked'] for call in prepare.call_args_list],[True,False])
+            self.store.data['terminal_shortcuts']={}
+            self.assertIsNone(update.terminal_plan(self.store,self.host,'fi'))
+            targets.assert_called_once()
+
     def test_update_all_cli_dispatches_without_a_component(self):
         argv=['--manage','--action','update','--all','--plan']
         with patch.object(lifecycle,'require_root'),patch.object(update,'run',return_value=0) as run:
@@ -73,11 +86,72 @@ class UpdateAllTests(unittest.TestCase):
         self.assertEqual((path.parent/'user-preferences').read_text(),'custom')
         self.assertEqual(self.store.snapshot(name),self.store.data['paths'][name]['installed'])
 
+    def legacy_keyboard_fixture(self):
+        self.addCleanup(os.umask,os.umask(0o022))
+        name=str(update.preboot.KEYBOARD)
+        path=self.store.path(name)
+        path.parent.mkdir(parents=True)
+        old=b'released keyboard fixture'
+        path.write_bytes(old)
+        path.chmod(0o755)
+        return name,path,old
+
+    def test_receiptless_102_keyboard_update_and_reset(self):
+        name,path,old=self.legacy_keyboard_fixture()
+        original=self.store.snapshot(name)
+        receipt=self.store.file.read_bytes()
+        with patch.dict(update.KEYBOARD_102,original), redirect_stdout(io.StringIO()):
+            change,=update.file_plan(self.store,self.host,{},'fi')
+            self.assertEqual((change.current,path.read_bytes()),(original,old))
+            self.assertEqual(self.store.file.read_bytes(),receipt)
+            self.assertNotIn(name,self.store.data['paths'])
+            with self.store.stage('keyboard',[(name,False)],repair_missing=True):
+                update.install_file(self.store,change)
+            self.assertEqual(path.read_bytes(),update.preboot.SOURCE.read_bytes())
+            self.assertEqual(self.store.data['paths'][name]['original'],original)
+            self.assertEqual((self.store.directory/'original'/original['sha256']).read_bytes(),old)
+            self.assertEqual(update.file_plan(self.store,self.host,{},'fi'),[])
+        with patch.object(lifecycle,'apt_inventory',return_value={}):
+            self.assertEqual(lifecycle.removal_plan(self.store,self.host),([],[]))
+
+    def test_untracked_keyboard_preserves_edits_permissions_and_extra_links(self):
+        name,path,_=self.legacy_keyboard_fixture()
+        with patch.dict(update.KEYBOARD_102,self.store.snapshot(name)), redirect_stdout(io.StringIO()):
+            change,=update.file_plan(self.store,self.host,{},'fi')
+            alias=path.with_name('another-name')
+            alias.hardlink_to(path)
+            self.assertEqual(update.file_plan(self.store,self.host,{},'fi'),[])
+            with self.assertRaisesRegex(ValueError,'metadata changed'):
+                update.install_file(self.store,change)
+            alias.unlink()
+            os.setxattr(path,'user.fixture',b'custom')
+            self.assertEqual(update.file_plan(self.store,self.host,{},'fi'),[])
+            os.removexattr(path,'user.fixture')
+            path.chmod(0o750)
+            self.assertEqual(update.file_plan(self.store,self.host,{},'fi'),[])
+            path.chmod(0o755)
+            path.write_bytes(b'local edits')
+            self.assertEqual(update.file_plan(self.store,self.host,{},'fi'),[])
+            self.assertEqual(path.read_bytes(),b'local edits')
+
     def test_apt_dependencies_follow_the_saved_selection(self):
         required=update.required_apt({'system':True,'hardware':False})
+        self.assertLessEqual({'libreoffice-calc','libreoffice-writer','libreoffice-gtk3',
+                              'libreoffice-l10n-en-gb','libreoffice-voikko','voikko-fi'},required)
         self.assertNotIn('spyder',required)
         self.assertNotIn('python3-picamera2',required)
         self.assertNotIn('wolfram-engine',required)
+
+    def test_unchanged_apt_transaction_still_checks_installed_calc(self):
+        current={'libreoffice-calc':'test'}
+        self.store.data['primary']='alice'
+        self.host.run=lambda *args,**kwargs: subprocess.CompletedProcess(args,0,'','')
+        with patch.object(lifecycle,'apt_inventory',return_value=current), \
+                patch('libreoffice_health.ensure',side_effect=ValueError('Calc failed')) as check, \
+                self.assertRaisesRegex(ValueError,'Calc failed'):
+            update.apply_apt(self.store,self.host,(current,(),[],(),set(),'arm64'))
+        check.assert_called_once_with(self.host,'alice',self.store)
+        self.assertEqual(self.store.load()['os_upgrade']['status'],'completed')
 
     def test_update_all_requests_reporting_for_the_existing_native_prefix(self):
         (self.store.path('/opt/lab314')/'conda-meta').mkdir(parents=True)

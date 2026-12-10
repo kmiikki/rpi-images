@@ -17,6 +17,7 @@ import tempfile
 from installation_state import ABSENT, UNKNOWN, Store, now, tree_fingerprint
 import journal_policy
 import locale_setup
+import lxterminal_zoom
 from lab314_selection import missing_optional, optional_names, saved_packages
 import os_upgrade
 from os_upgrade import boot_id
@@ -192,12 +193,15 @@ def install_missing_apt(host, packages, *, refresh=True):
     options=['--no-upgrade','-o','DPkg::Options::=--force-confold']
     with command_environment(host,LC_ALL='C'):
         if refresh:
+            print('Refreshing APT package lists ...',flush=True)
             host.run(['apt-get','update'])
+        print(f'Resolving {len(missing)} missing APT selections ...',flush=True)
         plan=host.run(['apt-get','--simulate','install',*options,*missing],capture=True).stdout
         for line in plan.splitlines():
             match=re.match(r'^(?:Inst|Remv|Purg) (\S+)',line)
             if match and (not line.startswith('Inst ') or match[1].split(':',1)[0] in installed):
                 raise ValueError(f'Adding the missing APT packages would change installed packages: {line}. Review through --manage.')
+        print('Installing the missing APT packages ...',flush=True)
         host.run(['apt-get','install','-y','--no-remove',*options,*missing])
     print('INSTALLED missing APT selections: '+', '.join(missing))
 
@@ -230,7 +234,7 @@ def install_wolfram(host, store, *, installed, reviewed, confirm):
     reconcile_wolfram_launchers(store,host)
     wolfram.verify(host,store,smoke=not installed)
     store.data.pop('pending_wolfram',None)
-    return 'Engine CLI, WolframScript, GUI executable and desktop entries checked; menu launches pending.'
+    return 'Engine CLI, WolframScript, GUI executable and desktop entries checked.'
 
 
 def selected_chromium(selection):
@@ -299,11 +303,12 @@ def chromium_policy(store, *, mode=None, apply=False):
         if (file.is_symlink() or not file.is_file() or file.stat().st_uid != os.geteuid()
                 or file.stat().st_mode & 0o777 != 0o644 or file.read_bytes() != source.read_bytes()):
             raise ValueError(f'Chromium configuration missing or different: {path}')
-    return ('Chromium package hook and shared policy verified. '
-            'PENDING MANUAL ACCEPTANCE: start Chromium from the menu and terminal in a fresh session.')
+    return 'Chromium package hook and shared policy verified.'
 
 
 def reconcile_system(store, host, model):
+    from libreoffice_health import ensure
+
     packages={line.strip() for filename in ('common-apt.txt','rpi-apt.txt')
               for line in (HERE/'packages'/filename).read_text().splitlines()
               if line.strip() and not line.lstrip().startswith('#')}
@@ -311,6 +316,7 @@ def reconcile_system(store, host, model):
     if not preboot.is_pi5_model(model) and 'python3-rpi.gpio' in apt_inventory(host):
         packages.discard('python3-rpi-lgpio')
     install_missing_apt(host,packages-{'spyder','python3-spyder-kernels'})
+    ensure(host,store.data.get('primary'),store)
     for name in ('bin','bin-rpi','lib'):
         store.ensure_parents(f'/opt/sci/{name}/.directory')
     return reconcile_definition(store,HERE/'sci-path.sh','/etc/profile.d/sci-path.sh','644')
@@ -549,9 +555,13 @@ def install_spyder_launcher(host,store=None):
     return results
 
 
-def spyder_pending():
-    print('Spyder GUI, IPython console, Plots and formatted Help: PENDING ACCEPTANCE on this desktop.')
-    print('Open Spyder from the logged-in desktop, run a calculation and plot, then use Ctrl+I.')
+def report_webengine(host,prefix):
+    if host.exists(Path(prefix)/'conda-meta/qt-webengine-5.15.15-h6406779_4.json'):
+        print('LIMITED standalone QtWebEngine: installed build 5.15.15 h6406779_4 can fail '
+              'to render with the default sandbox. Use an external browser for standalone web content.')
+
+
+TERMINAL_TEMPLATE = '/etc/skel/.config/lxterminal/lxterminal.conf'
 
 
 def terminal_target(state, user=None):
@@ -562,8 +572,31 @@ def terminal_target(state, user=None):
     return None
 
 
+def desktop_keyboards(host, users, *, shared=False, preview=False):
+    """Reconcile existing managed-user overrides without root access to their files."""
+    results=[]
+    targets=[(name,'--sync-user') for name in dict.fromkeys(users) if name]
+    if shared:
+        targets.insert(0,(None,'--sync-desktop'))
+    for user,flag in targets:
+        cmd=['/usr/sbin/runuser','-u',user,'--'] if user else []
+        cmd+=['/usr/bin/python3','-IB','-',flag]
+        if preview:
+            cmd.append('--preview')
+        with preboot.SOURCE.open('rb') as program:
+            result=host.run(cmd,stdin=program,cwd='/',capture=True).stdout.strip()
+        if result:
+            if preview:
+                for line in result.splitlines():
+                    print('  Update keyboard settings:',line.rsplit(' ',3)[0])
+            else:
+                print(result)
+            results.append((user,result))
+    return results
+
+
 def terminal_shortcuts(host, target, *, layout=None, restore=False, preview=False, tracked=False):
-    command = ['runuser','-u',target['name'],'--','/usr/bin/python3','-IB',HERE/'lxterminal_zoom.py',
+    command = ['runuser','-u',target['name'],'--','/usr/bin/python3','-IB','-',
                '--home',target['home']]
     command += ['--restore'] if restore else ['--layout',layout]
     if preview:
@@ -571,7 +604,8 @@ def terminal_shortcuts(host, target, *, layout=None, restore=False, preview=Fals
     if tracked or restore:
         command.append('--tracked')
     try:
-        return host.run(command,capture=True).stdout.strip()
+        with (HERE/'lxterminal_zoom.py').open('rb') as program:
+            return host.run(command,capture=True,stdin=program,cwd='/').stdout.strip()
     except subprocess.CalledProcessError as error:
         raise ValueError((error.stderr or str(error)).strip()) from error
 
@@ -583,39 +617,76 @@ def apply_terminal_shortcuts(store,host,target,layout,*,preview=False):
         raise ValueError('Recorded LXTerminal owner or home changed; settings preserved.')
     proposed = terminal_shortcuts(host,target,layout=layout,preview=True,tracked=bool(tracked))
     if proposed not in ('managed','changed'):
-        return 'DEFERRED: LXTerminal is not the selected installed terminal.'
+        return f"DEFERRED: LXTerminal is not the selected installed terminal for {target['name']}."
     if preview:
         return f"LXTerminal shortcuts for {target['name']}: {proposed}."
-    if store:
-        store.data.setdefault('terminal_shortcuts',{})[target['name']]={**target,'layout':layout}
-        store.save()
     if proposed=='changed':
         outcome=terminal_shortcuts(host,target,layout=layout,tracked=bool(tracked))
         if outcome not in ('changed','managed'):
-            if store and not tracked:
-                store.data['terminal_shortcuts'].pop(target['name'])
-                store.save()
             return 'DEFERRED: LXTerminal selection changed before applying the plan.'
-    return (f"Managed FI/SE LXTerminal zoom shortcuts for {target['name']}. "
-            "Open a separate window with lxterminal --no-remote to load them now. "
-            "Normal windows may reuse the running LXTerminal process until the next desktop login.")
+    if store and tracked != {**target, 'layout': layout}:
+        store.data.setdefault('terminal_shortcuts',{})[target['name']]={**target,'layout':layout}
+        store.save()
+    return f"Configured LXTerminal zoom for {target['name']} (takes effect in a new LXTerminal process)."
 
 
-def terminal_restoration(store,host):
-    records = store.data.get('terminal_shortcuts',{})
-    if not records:
-        return None
-    target = terminal_target(host.snapshot())
-    entry = records.get(target['name']) if target else None
-    if entry and all(entry.get(k)==value for k,value in target.items()):
-        return target
-    raise ValueError('Run LXTerminal restoration as the recorded desktop user through sudo.')
+def desktop_targets(state, primary, additional, *, desktop=None, skip_missing=False):
+    targets = []
+    for user in dict.fromkeys((desktop, primary, *additional)):
+        if user:
+            target = terminal_target(state, user)
+            if not target:
+                if skip_missing:
+                    print(f'DEFERRED: desktop account {user} is unavailable.')
+                    continue
+                raise ValueError(f'Desktop account unavailable: {user}')
+            targets.append(target)
+    return targets
 
 
-def installed_desktop_target(store,host):
-    state=host.snapshot()
-    user=store.data.get('primary') if store.data.get('profile')=='AALTO' else None
-    return terminal_target(state,user)
+def terminal_template(store, layout, *, preview=False):
+    """Prepare adduser/useradd's skeleton while preserving the Pi's desktop defaults."""
+    if layout not in ('fi','se'):
+        return 'skipped'
+    skel = store.path('/etc/skel')
+    if not lxterminal_zoom.selected(skel, store.path('/usr/bin/lxterminal'),
+                                    store.path('/usr/bin/x-terminal-emulator')):
+        return 'skipped'
+    path = store.path(TERMINAL_TEMPLATE)
+    before = preboot.optional_file(path)
+    if before:
+        base, metadata = before
+        mode = metadata.st_mode & 0o777
+    else:
+        base = store.path('/usr/share/lxterminal/lxterminal.conf').read_bytes()
+        mode = 0o644
+    text = base.decode('utf-8', errors='surrogateescape')
+    revised, _ = lxterminal_zoom.edit(text)
+    if before and revised == text:
+        return 'managed'
+    if not preview:
+        with store.stage('terminal-shortcuts', [(TERMINAL_TEMPLATE, False)]):
+            store.ensure_parents(TERMINAL_TEMPLATE)
+            owner = (metadata.st_uid, metadata.st_gid) if before else (os.geteuid(), os.getegid())
+            preboot.replace_file(path, before, revised.encode('utf-8', errors='surrogateescape'),
+                                 mode, *owner)
+    return 'changed'
+
+
+def terminal_restoration(store, state, user):
+    target = terminal_target(state, user)
+    entry = store.data.get('terminal_shortcuts', {}).get(user, {})
+    if not target or any(entry.get(k) != value for k, value in target.items()):
+        raise ValueError(f'Recorded LXTerminal owner or home changed: {user}')
+    return target
+
+
+def saved_desktop_targets(store, host):
+    data = store.data
+    additional = data.get('additional', [name for name in data.get('accounts', {}) if name != data.get('primary')])
+    # Earlier receipts recorded the selected desktop account in the shortcuts map.
+    desktop = data.get('desktop_account') or next(iter(data.get('terminal_shortcuts', {})), None)
+    return desktop_targets(host.snapshot(), data.get('primary'), additional, desktop=desktop, skip_missing=True)
 
 
 def share_definitions(prefix):
@@ -640,7 +711,8 @@ def save_selection(store, a, plan, state):
     store.data.update(profile=plan['profile'], selected=plan['components'], preferences=preferences,
                       lab_prefix=str(a.lab_prefix), ide_prefix=str(a.ide_prefix) if a.ide_prefix else None,
                       share_prefix=str(plan['share_prefix']), ntp=plan['ntp'], ssh_policy=plan['ssh'], primary=plan['primary'],
-                      additional=plan['additional'], share_owners=plan['owners'], hostname=plan['hostname'],
+                      additional=plan['additional'], desktop_account=plan.get('desktop_account'),
+                      share_owners=plan['owners'], hostname=plan['hostname'],
                       chromium_policy=plan['chromium_policy'],
                       share_later=a.share_later,
                       pending_install=True, pending_update_existing=a.update_existing,
@@ -799,7 +871,7 @@ def status(store, host):
             if incomplete:
                 text='Partially installed'
             elif name=='spyder':
-                text='Package installed; graphical acceptance pending'
+                text='Package installed'
             elif records and all(not e.get('conflict') for _,e in records):
                 text='Installed and verified at last setup' if data.get('components',{}).get('verification',{}).get('status')=='applied' else 'Installed; verification pending'
             else:
@@ -864,10 +936,20 @@ def verify(store, host, component=None):
         'wolfram':['dpkg-query','-W','wolfram-engine'],
     }
     failed=False
+    if component=='libreoffice' or (not component and (selected.get('system') or host.exists('/usr/bin/libreoffice'))):
+        from libreoffice_health import verify as verify_office
+        try:
+            verify_office(host,data.get('primary'))
+        except (ValueError,OSError,subprocess.SubprocessError) as error:
+            detail=(error.stderr or error.stdout) if isinstance(error,subprocess.CalledProcessError) else None
+            print('FAIL LibreOffice:',detail.strip() if detail else error)
+            failed=True
+        if component=='libreoffice':
+            return int(failed)
     if component=='journal' or (not component and 'journal' in data.get('components', {})):
         message = journal_policy.verify(host, store)
         print(message)
-        failed = not message.startswith('PASS')
+        failed |= not message.startswith('PASS')
         if component=='journal':
             return int(failed)
     if component=='locales' or (not component and data.get('locales')):
@@ -934,7 +1016,7 @@ def verify(store, host, component=None):
             else:
                 print(f'PASS {LABELS[name]}')
                 if name=='spyder':
-                    spyder_pending()
+                    report_webengine(host,paths['lab314'])
         if component in (None,'profile'):
             report_ssh(data.get('ssh_policy','unknown'), ssh_status(host))
             print('Hostname (running):', platform.node() or 'unknown')
@@ -947,7 +1029,7 @@ def verify(store, host, component=None):
             for path in drift:
                 print(f'DRIFT {path}')
             failed |= bool(drift)
-            print(f'Keyboard stored: {preboot.active_layout() or "unknown"}; check live typing separately.')
+            print(f'Keyboard stored: {preboot.active_layout() or "unknown"}')
             if data.get('components',{}).get('preboot',{}).get('status')=='applied':
                 okay=(preboot.DEV/'i2c-1').is_char_device() and any(p.is_char_device() for p in preboot.DEV.glob('spidev0.*'))
                 print('PASS I²C/SPI device nodes' if okay else 'MISSING I²C or SPI device nodes')
@@ -961,7 +1043,6 @@ def verify(store, host, component=None):
         elif component=='imaging':
             print(UNKNOWN)
             failed=True
-    print('Desktop, camera capture and physical bus access require separate acceptance.')
     return int(failed)
 
 
@@ -1120,12 +1201,15 @@ def removal_plan(store,host,component=None):
     actions=[]
     blocked=[]
     if reset or component=='terminal-shortcuts':
-        try:
-            target=terminal_restoration(store,host)
-            if target and terminal_shortcuts(host,target,restore=True,preview=True)=='changed':
-                actions.append(('terminal-shortcuts',str(Path(target['home'])/'.config/lxterminal/lxterminal.conf')))
-        except (ValueError,OSError,subprocess.SubprocessError) as error:
-            blocked.append(f'LXTerminal: {error}')
+        records = store.data.get('terminal_shortcuts', {})
+        state = host.snapshot() if records else {}
+        for user in records:
+            try:
+                target = terminal_restoration(store, state, user)
+                if terminal_shortcuts(host,target,restore=True,preview=True)=='changed':
+                    actions.append(('terminal-shortcuts',str(Path(target['home'])/'.config/lxterminal/lxterminal.conf')))
+            except (ValueError,OSError,subprocess.SubprocessError) as error:
+                blocked.append(f'LXTerminal ({user}): {error}')
     if reset or component=='imaging':
         if apps:=removed_applications(store,host,blocked):
             actions.extend(('application',app) for app in apps)
@@ -1157,6 +1241,8 @@ def removal_plan(store,host,component=None):
             actions.append(('tree',name))
 
     for name,entry in entries.items():
+        if name == str(preboot.KEYBOARD):
+            continue  # Retain the keyboard utility and selected layout across reset.
         owner=component_for(name,entry)
         remove_activation=component=='lab314' and any(c=='tree' and p==location(store.data,'lab314') for c,p in actions)
         if entry['tree'] or owner=='imaging' or (not reset and owner!=component and
@@ -1299,9 +1385,11 @@ def apply_removal(store,host,actions,blocked):
                     raise ValueError('Preserve NTP service state until its configuration is reviewed.')
                 restore_service(store,host,name)
             elif kind=='terminal-shortcuts':
-                target=terminal_restoration(store,host)
-                if not target or str(Path(target['home'])/'.config/lxterminal/lxterminal.conf')!=name:
+                owners = [user for user, entry in store.data.get('terminal_shortcuts', {}).items()
+                          if str(Path(entry['home'])/'.config/lxterminal/lxterminal.conf') == name]
+                if len(owners) != 1:
                     raise ValueError('LXTerminal owner changed after confirmation.')
+                target = terminal_restoration(store, host.snapshot(), owners[0])
                 terminal_shortcuts(host,target,restore=True)
                 store.data['terminal_shortcuts'].pop(target['name'])
             elif kind=='apt':
@@ -1451,6 +1539,12 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
         raise ValueError('Package names apply to Scientific Python, Spyder or hardware Python.')
     if any(not PACKAGE.fullmatch(package) for package in packages):
         raise ValueError('Use an installed package name without shell or version expressions.')
+    if component=='libreoffice':
+        if preview:
+            print('Check Calc with an isolated profile. Repair only a recognized incompatible system registry.')
+            return
+        from libreoffice_health import ensure
+        return ensure(host,data.get('primary'),store)
     if component=='journal':
         if verb!='repair':
             raise ValueError('Use repair or verify for the system journal.')
@@ -1489,12 +1583,13 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
                 store.data.pop('pending_wlan',None)
         return previous,country
     if component=='terminal-shortcuts' and verb=='repair':
-        target=installed_desktop_target(store,host)
         layout=preboot.active_layout()
-        if not target or layout not in ('fi','se'):
+        if layout not in ('fi','se'):
             print('LXTerminal zoom setup requires the intended desktop user and a Finnish or Swedish layout.')
             return
-        print(apply_terminal_shortcuts(store,host,target,layout,preview=preview))
+        for target in saved_desktop_targets(store, host):
+            print(apply_terminal_shortcuts(store,host,target,layout,preview=preview))
+        print('LXTerminal defaults for new accounts:', terminal_template(store,layout,preview=preview))
         return
     if component=='chromium':
         mode=selected_chromium(data)
@@ -1544,7 +1639,7 @@ def software_action(store,host,verb,component,packages,preview,approved_plan=Non
             if not preview and launcher_targets:
                 with store.stage('spyder-desktop',launcher_targets,repair_missing=True):
                     install_spyder_launcher(host,store)
-            spyder_pending()
+            report_webengine(host,prefix)
             return
         if verb=='repair' and component=='lab314' and not selected and requested:
             packages=selected=missing_optional(prefix,requested)
@@ -1752,6 +1847,7 @@ def package_removal(store,host,component,packages,preview,approved=None):
                 raise ValueError('The scientific environment or removal plan changed. Review it again.')
             print('KEEP: no selected Conda package is installed or requested.')
             return
+    print(f'Checking shared Conda permissions and the package removal plan for {name} ...',flush=True)
     audit_conda_runtime(store)
     direct_removal=component=='lab314' and set(selected) <= set(saved_packages(data))
     if direct_removal:
@@ -1859,9 +1955,10 @@ def require_root():
 
 
 def select_component(action):
-    choices=list(LABELS) + (['wlan'] if action=='repair' else [])
+    choices=list(LABELS) + (['wlan','libreoffice'] if action=='repair' else [])
     for i,key in enumerate(choices,1):
-        print(f'  {i}. {LABELS.get(key,"Wireless LAN")}')
+        label = 'LibreOffice' if key=='libreoffice' else LABELS.get(key,'Wireless LAN')
+        print(f'  {i}. {label}')
     while True:
         value=input(f'Component to {action} (0 returns): ').strip()
         if value in ('','0'):
@@ -1875,7 +1972,7 @@ def main(argv,host,store=None):
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument('--manage', action='store_true', required=True)
     parser.add_argument('--action', choices=('status','verify','diagnose','repair','update','remove','reset','quarantine','os-upgrade','packages','add','forget'))
-    parser.add_argument('--component', choices=(*LABELS,'wlan'))
+    parser.add_argument('--component', choices=(*LABELS,'wlan','libreoffice'))
     parser.add_argument('--wlan-country',type=str.upper,help='two-letter country for WLAN repair')
     parser.add_argument('--all', action='store_true', help='update the complete saved installation')
     parser.add_argument('--package', action='append', default=[])
@@ -1937,6 +2034,8 @@ def main(argv,host,store=None):
         parser.error('--wlan-country requires WLAN repair and a valid two-letter country')
     if component=='wlan' and action not in ('repair','verify'):
         parser.error('WLAN supports repair and verify')
+    if component=='libreoffice' and action not in ('repair','verify'):
+        parser.error('LibreOffice supports repair and verify')
     if component=='locales' and action=='remove' and not args.package:
         print('Preserve /etc/locale.gen and generated system locales for local and SSH sessions.')
         return 0

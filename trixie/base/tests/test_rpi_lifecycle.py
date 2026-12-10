@@ -18,6 +18,14 @@ from installation_state import ABSENT, Store
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_verify_office_is_read_only_and_returns_nonzero_on_failure(self):
+        with patch('libreoffice_health.verify',side_effect=ValueError('Calc failed')), \
+                patch('libreoffice_health.ensure') as repair, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(lifecycle.main(['--manage','--action','verify','--component','libreoffice'],
+                                            self.host,self.store),1)
+        repair.assert_not_called()
+        self.assertIn('FAIL LibreOffice: Calc failed',output.getvalue())
+
     def setUp(self):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -330,7 +338,8 @@ class LifecycleTests(unittest.TestCase):
             lifecycle.software_action(self.store,self.host,'repair','spyder',[],True)
         self.assertEqual(len(self.host.calls),1)
         self.assertIn('--kernel-only',self.host.calls[0])
-        self.assertIn('formatted Help: PENDING ACCEPTANCE',output.getvalue())
+        self.assertIn('Check the existing integrated Spyder',output.getvalue())
+        self.assertNotIn('PENDING ACCEPTANCE',output.getvalue())
         self.host.calls.clear()
         with redirect_stdout(io.StringIO()):
             lifecycle.software_action(self.store,self.host,'repair','spyder',[],False)
@@ -477,7 +486,7 @@ class LifecycleTests(unittest.TestCase):
                     launcher.unlink()
                     hook.unlink()
 
-    def test_terminal_lifecycle_tracks_only_the_sudo_invoker_and_rechecks_before_reset(self):
+    def test_terminal_lifecycle_tracks_the_desktop_account_and_rechecks_before_reset(self):
         target=lifecycle.terminal_target(self.host.snapshot())
         self.assertEqual(target['name'],'alice')
         changed=subprocess.CompletedProcess([],0,'changed\n','')
@@ -492,6 +501,52 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(lifecycle.apply_removal(self.store,self.host,actions,blocked),0)
             self.assertIn('--restore',run.call_args.args[0])
             self.assertEqual(self.store.data['terminal_shortcuts'],{})
+
+    def test_terminal_skeleton_inherits_package_style_and_restores_original(self):
+        default=self.file('/usr/share/lxterminal/lxterminal.conf', '[general]\nfontname=Monospace 12\n')
+        with patch.object(lifecycle.lxterminal_zoom, 'selected', return_value=True):
+            self.assertEqual(lifecycle.terminal_template(self.store, 'fi', preview=True), 'changed')
+            target=self.store.path(lifecycle.TERMINAL_TEMPLATE)
+            self.assertFalse(target.exists())
+            self.assertEqual(lifecycle.terminal_template(self.store, 'fi'), 'changed')
+            self.assertIn(default.read_text(), target.read_text())
+            self.assertIn('zoom_in_accel=<Primary>plus', target.read_text())
+            self.assertIn('zoom_out_accel=<Primary>minus', target.read_text())
+            self.assertIn('zoom_reset_accel=<Primary>0', target.read_text())
+            before=target.stat().st_mtime_ns
+            self.assertEqual(lifecycle.terminal_template(self.store, 'se'), 'managed')
+            self.assertEqual(target.stat().st_mtime_ns, before)
+            actions, blocked=lifecycle.removal_plan(self.store,self.host,'terminal-shortcuts')
+            self.assertEqual(blocked, [])
+            self.assertIn(('file', lifecycle.TERMINAL_TEMPLATE), actions)
+            lifecycle.apply_removal(self.store,self.host,actions,blocked)
+            self.assertFalse(target.exists())
+
+    def test_desktop_targets_include_only_invoker_and_managed_accounts(self):
+        state=self.host.snapshot()
+        for idx,user in enumerate(('chem','chem-it','guest'),1001):
+            state['accounts'][user]={'uid':idx,'home':f'/home/{user}'}
+        for profile in ('GENERAL','HOME','AALTO'):
+            targets=lifecycle.desktop_targets(state,'chem',['chem-it'],desktop='chem' if profile=='AALTO' else 'alice')
+            expected=['chem','chem-it'] if profile=='AALTO' else ['alice','chem','chem-it']
+            self.assertEqual([target['name'] for target in targets], expected)
+        with self.assertRaisesRegex(ValueError, 'unavailable'):
+            lifecycle.desktop_targets(state,'chem',['missing'])
+
+    def test_restore_several_recorded_owners_rechecks_each_identity(self):
+        state=self.host.snapshot()
+        state['accounts']['helper']={'uid':1011,'home':'/home/helper'}
+        records={name:lifecycle.terminal_target(state,name) for name in ('alice','helper')}
+        self.store.data['terminal_shortcuts']=records.copy()
+        changed=subprocess.CompletedProcess([],0,'changed\n','')
+        with patch.object(self.host,'snapshot',return_value=state), patch.object(self.host,'run',return_value=changed):
+            actions,blocked=lifecycle.removal_plan(self.store,self.host,'terminal-shortcuts')
+            self.assertEqual(len(actions),2)
+            self.assertFalse(blocked)
+            state['accounts']['helper']['uid']=1099
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(lifecycle.apply_removal(self.store,self.host,actions,blocked),1)
+            self.assertEqual(self.store.data['terminal_shortcuts'],{'helper':records['helper']})
 
     def test_missing_owned_envrun_is_repaired_and_recorded_again(self):
         with self.record('shell',files=['/usr/local/bin/envrun']):

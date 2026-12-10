@@ -57,8 +57,16 @@ WLAN country and component choices before the early setup, then pauses
 before installing scientific software. Answer `y` to reboot from setup, or reboot manually
 with `sudo reboot`. Then run the same `sudo bash setup-rpi.sh` command again.
 
+Setup displays the current stage while it resolves packages, installs software,
+configures the system and verifies the result. The final **Elapsed time (this
+invocation)** covers the current run in hours, minutes and seconds. A reboot or
+later maintenance command starts a new timer. Time between runs is excluded.
+During long APT installations the terminal reports package counts for unpacking
+and configuration. The diagnostic log retains every dpkg line.
+
 After successful installation, setup recommends a final manual reboot for
 GENERAL, HOME and AALTO. This recommendation does not trigger a restart.
+
 All three profiles include
 [Scientific Reporting and Document Generation](scientific-reporting.md) in
 the existing lab314 environment.
@@ -68,6 +76,22 @@ automatically. Changed settings or package selections can require review again.
 If the boot settings are correct and nodes still fail to appear,
 setup reports the problem for investigation. A reboot flag lives in `/run`
 for the current boot. Startup runs the regular system services only.
+
+### LibreOffice after an OS upgrade
+
+The installer checks Calc after upgrading a Pi that has Calc installed, before
+offering the first reboot. It checks again when provisioning the system packages.
+An existing system can run the same check or request a targeted repair from
+the current installer directory:
+
+```sh
+sudo bash setup-rpi.sh --manage --action verify --component libreoffice
+sudo bash setup-rpi.sh --manage --action repair --component libreoffice
+```
+
+Verification uses temporary documents and a private LibreOffice profile.
+Repair checks for the known incompatible system registry. An unrecognized
+configuration or persistent startup error requires administrator review.
 
 ### Raspberry Pi 5 kernel compatibility
 
@@ -83,12 +107,11 @@ result checks the running release and page size against the stock image, modules
 and initramfs. Unexpected firmware settings or a mismatch after a recorded
 reboot are reported for review.
 
-The kernel switch addresses the original page-size issue. On the clean tr3
-Trixie installation, Spyder's formatted Help displayed documentation and ran
-JavaScript with 4 KiB pages. A separate standalone test of the same Conda
-QtWebEngine build still hit a renderer sandbox error. Verify the application's
-own embedded views. Use Plain Text Help or an external browser if a formatted
-pane is blank. [tr3 acceptance results](tr3-acceptance.md)
+The 4 KiB kernel supports Spyder's formatted Help. The standalone renderer in
+Conda QtWebEngine 5.15.15 build `h6406779_4` can still fail with the default
+sandbox. Setup reports this limitation when it detects the affected build.
+Use Plain Text Help or an external browser if a formatted pane is blank.
+[Pi 5 desktop test results](tr3-acceptance.md)
 
 Setup checks `kernel8.img`, its matching `initramfs8` and installed modules
 before editing boot files. It adds this selection in a marked Pi 5 section of
@@ -172,11 +195,15 @@ preserve the chosen layout and the keyboard utility.
 
 Run `rpi-keyboard` or `rpi-keyboard --list` to list the installed XKB layouts, and
 `rpi-keyboard --current` to see the stored system and available labwc keyboard
-assignments. Choose a layout from the desktop account that should receive the
-change. The utility requests sudo when a change is needed and delegates it to
-`raspi-config nonint do_configure_keyboard`. Trixie's labwc-aware implementation
-reloads the desktop keyboard without a logout or reboot. The status command
-reports stored values. Verify the active layout by typing in the local desktop.
+assignments. The utility uses `raspi-config nonint do_configure_keyboard` for
+console changes. Setup also synchronizes `/etc/xdg/labwc/environment`, the
+greeter and any existing labwc skeleton with the selected system keyboard.
+The primary and additional managed accounts receive the layout at login,
+including accounts with an existing personal labwc environment. New accounts
+inherit the shared setting. A signed-in desktop may need a logout and login.
+The display language and regional formats are selected independently.
+A custom `environment.d/*.env` can override the main labwc environment. If it
+sets a conflicting layout, setup identifies the file for review. [labwc configuration and precedence](https://labwc.github.io/labwc-config.5.html)
 [Raspberry Pi OS Trixie keyboard implementation](https://github.com/RPi-Distro/raspi-config/blob/trixie/raspi-config)
 
 ```bash
@@ -212,7 +239,7 @@ sudo bash setup-rpi.sh --manage --action repair --component locales
 sudo bash setup-rpi.sh --manage --action verify --component locales
 ```
 
-[Repair locales and Wolfram on the existing tr3 R2 installation](a09-locale-repair.md).
+[Example of repairing locales and Wolfram on an existing installation](a09-locale-repair.md).
 
 ### WLAN country and Ethernet
 
@@ -504,8 +531,8 @@ the cause. The summary reports updated or preserved files and any reboot needed.
 Wolfram is selected by default for AALTO and optional otherwise. Setup reports
 the license and APT disk requirements before approval and checks them again
 before installing. Existing packages are kept while their desktop entries are
-reconciled. The installer reports executable and launcher checks separately
-from the pending desktop test. [Wolfram licensing and component details](wolfram.md)
+reconciled. The installer checks the executables and launcher definitions.
+[Wolfram licensing and component details](wolfram.md)
 
 ## Share configuration and ownership
 
@@ -588,8 +615,6 @@ Scientific Imaging owns application and native application lifecycles.
 Keep the reviewed checkout unchanged across the installer's reboot. The
 installer rechecks the application selection, lifecycle scripts and catalog
 before resuming. The AALTO sample exercised Picamera2 and the HQ Camera IMX477.
-The release acceptance scope covers CSI camera detection, preview, a still
-image and basic controls and ROI using the separate Scientific Imaging checkout.
 
 USB camera support is included in this release. USB cameras have not been
 tested or validated on Raspberry Pi OS Trixie for this release. Compatibility
@@ -648,22 +673,35 @@ hardware checks still need a target Pi.
 
 ### LXTerminal zoom shortcuts
 
-With the `fi` or `se` keyboard layout, setup configures the primary AALTO
-desktop account or the invoking desktop user on GENERAL and HOME. Ctrl + +
-zooms in, Ctrl + − zooms out, and Ctrl + 0
-resets zoom. Existing explicit definitions and markers for absent definitions
-are kept in that user's `~/.config/lxterminal/lxterminal.conf`. Open a separate
-window with `lxterminal --no-remote` to load the new bindings immediately.
-Regular windows may reuse the running process until the next desktop login.
-Keep any running terminals open. [LXTerminal Trixie manual](https://manpages.debian.org/trixie/lxterminal/lxterminal.1.en.html)
-An unchanged older installer block is upgraded to Ctrl + 0 while retaining its
-original settings for reset.
+With Finnish or Swedish selected, setup, Update All and component repair
+configure the primary desktop account and additional installer-managed accounts
+that use LXTerminal. The shortcuts bind GTK key symbols: **Ctrl + plus**,
+**Ctrl + minus** and **Ctrl + 0**. Use Shift only when the selected keyboard
+variant needs it to produce the plus symbol.
 
-Status identifies the recorded owner. Reset or
-`sudo bash setup-rpi.sh --manage --action remove --component terminal-shortcuts --plan`
-previews restoration from the recorded account. Restoration keeps other terminal
-settings and preserves the file for review if a managed binding or marker has
-changed. Setup skips other keyboard layouts and other selected terminals.
+Each edit runs with the account's own privileges. On first setup of a user
+without an existing configuration, it takes font, scrollback and other defaults
+from the installed LXTerminal package. It preserves unrelated
+preferences, including fonts, colours and other shortcuts. The managed block
+retains the original zoom bindings for restoration. An unchanged older block
+is updated to use Ctrl + 0. Open a separate window with
+`lxterminal --no-remote` to use the shortcuts during the current login.
+[Debian LXTerminal manual](https://manpages.debian.org/trixie/lxterminal/lxterminal.1.en.html)
+
+The last three rows of **Edit → Preferences → Shortcuts** show the zoom bindings.
+
+![LXTerminal Shortcuts preferences with Zoom In set to Ctrl++, Zoom Out to Ctrl+- and Zoom Reset to Ctrl+0.](lxterminal-shortcuts.png)
+
+For future accounts, setup prepares the standard `/etc/skel` LXTerminal
+configuration when LXTerminal is the selected default. It starts with the
+existing skeleton preferences or the installed LXTerminal package defaults.
+Normal account creation copies these settings into the new home. Existing
+unmanaged users retain their own preferences.
+
+Status lists the recorded users. To preview restoration of their original
+bindings and the previous account template, run
+`sudo bash setup-rpi.sh --manage --action remove --component terminal-shortcuts --plan`.
+A changed owner, home or managed shortcut requires review before restoration.
 
 ### Repair and update
 
@@ -770,7 +808,7 @@ On the Pi, use the new ZIP and run:
 sudo bash setup-rpi.sh --manage --action diagnose
 ```
 
-For the tr2 failure at `kernel_info`, check the existing integrated Spyder and
+If startup fails at `kernel_info`, check the existing integrated Spyder and
 its kernel in place:
 
 ```sh
@@ -802,13 +840,15 @@ new sibling backup. It refuses a verified environment, unsafe paths and running
 consumers. Confirm with `QUARANTINE` after review. Resume with the same normal
 setup command. Existing valid Miniforge, account and profile settings are reused.
 
-## Verification and acceptance
+## Verification
 
 Setup reports identity/accounts, sudo, SSH/time synchronization, selected
 components, environment verification, configuration source/default group,
 deferred components and failures. It reuses current environment verification.
-Hardware and GUI checks, remote login, directory existence and filesystem ACLs
-require separate authorized acceptance on the target machine.
+The installed component checks run locally. Physical tests of cameras, desktop
+applications and remote connections are documented in the development records.
+
+### Developer regression tests
 
 Run the complete regression suite from the repository root. On Niobium,
 confirm that `/tmp` is the RAM-backed mount and check its available capacity
@@ -831,7 +871,7 @@ interruption.
 
 The suite uses temporary fixtures, real terminal pairs and mocked provisioning.
 The optional LibreOffice checks use an isolated profile for CSV→ODS→CSV
-round trips. [Clean HOME results and physical retests on tr2](tr2-home-acceptance.md)
+round trips. [Clean HOME results and physical retests](tr2-home-acceptance.md)
 
 ## Update an installed system
 
@@ -855,5 +895,4 @@ environments before applying the plan.
 For noninteractive execution after review, pass `--yes --expect-plan ID` with
 the ID printed by the preview. A different plan requires a new review.
 The update records its result, verifies the installed components, and reports
-any pending manual reboot. Spyder's graphical acceptance remains a separate
-desktop check.
+any pending manual reboot.

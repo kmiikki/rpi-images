@@ -44,8 +44,8 @@ are preserved and may require review.
 
 The installer checks the executables and desktop definitions. On new installs
 it attempts short local CLI and WolframScript calculations and reports the result
-of each. Launch both menu entries as the desktop user for functional acceptance.
-Evaluate `2+2` in the CLI and run this in a Mathematica notebook:
+of each. To troubleshoot startup as a desktop user, open the relevant menu
+entry. Evaluate `2+2` in the CLI or run this in a Mathematica notebook:
 
 ```mathematica
 Plot[Sin[x], {x, 0, 2 Pi}]

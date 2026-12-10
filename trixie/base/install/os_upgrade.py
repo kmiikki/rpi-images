@@ -135,9 +135,17 @@ def confirm_removals(packages):
     return sys.stdin.isatty() and input('Type REMOVE to approve these removals, or Enter to cancel: ').strip()=='REMOVE'
 
 
+def check_installed_calc(host, store, packages):
+    # The dpkg guard also runs this file as an isolated standalone script.
+    if any(name.partition(':')[0] == 'libreoffice-calc' for name in packages):
+        from libreoffice_health import ensure
+        ensure(host, store.data.get('primary'), store)
+
+
 def run(host, store, inventory, approve, approve_removals, *, first_install=False):
     record=store.data.setdefault('os_upgrade',{'status':DEFAULT})
     if reboot_pending(store.data):
+        check_installed_calc(host,store,inventory(host))
         print('Kernel/firmware: Reboot required from the completed OS upgrade.')
         return True
     if not record.get('recover_dpkg'):
@@ -148,7 +156,7 @@ def run(host, store, inventory, approve, approve_removals, *, first_install=Fals
         host.log.stage='os-upgrade'
     try:
         with apt_environment(host):
-            print('\nRaspberry Pi OS Update',flush=True)
+            print('\nRaspberry Pi OS Update: refreshing package lists ...',flush=True)
             host.run(['apt-get','-o','APT::Update::Error-Mode=any','update'])
             repository_release(host)
             print('APT package lists: PASS',flush=True)
@@ -159,6 +167,7 @@ def run(host, store, inventory, approve, approve_removals, *, first_install=Fals
                 host.run(['dpkg','--force-confold','--configure','-a'])
             record['phase']='review'
             store.save()
+            print('Resolving the OS package upgrade ...',flush=True)
             plan=simulate(host)
             print(plan.rstrip(),flush=True)
             architecture=host.run(['dpkg','--print-architecture'],capture=True).stdout.strip()
@@ -170,13 +179,17 @@ def run(host, store, inventory, approve, approve_removals, *, first_install=Fals
                 return False
             record.update(phase='packages',recover_dpkg=True)
             store.save()
+            print('Applying the reviewed OS package upgrade ...',flush=True)
             with removal_guard(store.directory,{*removed,*(pkg.rsplit(':',1)[0]+':all'
                                for pkg in removed if pkg.endswith(':'+architecture))}) as guard:
                 host.run([*APT,*guard,'-y','full-upgrade'])
+            print('Checking package configuration and dependencies ...',flush=True)
             if host.run(['dpkg','--audit'],capture=True).stdout.strip():
                 raise ValueError('dpkg reports incomplete package configuration after the upgrade.')
             host.run([*APT,'check'])
         packages=inventory(host)
+        record['phase']='libreoffice'
+        check_installed_calc(host,store,packages)
         after={k:v for k,v in packages.items() if KERNEL_PACKAGE.match(k)}
         reboot=REBOOT_REQUIRED.exists() or after!=record['kernel_before']
         store.data['apt_current']=packages
